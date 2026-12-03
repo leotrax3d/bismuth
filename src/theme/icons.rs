@@ -81,6 +81,11 @@ pub const GRIP_VERTICAL: &str = "\u{e0eb}";
 pub const ELLIPSIS: &str = "\u{e0b6}";
 pub const USER: &str = "\u{e19f}";
 pub const SQUARE_DASHED: &str = "\u{e1cb}";
+pub const AUDIO_LINES: &str = "\u{e55a}";
+pub const DOWNLOAD: &str = "\u{e0b2}";
+pub const UPLOAD: &str = "\u{e19e}";
+pub const FILE_INPUT: &str = "\u{e0c5}";
+pub const FILE_OUTPUT: &str = "\u{e0c8}";
 
 pub const ALL: &[(&str, &str)] = &[
     ("x", X),
@@ -161,4 +166,9 @@ pub const ALL: &[(&str, &str)] = &[
     ("ellipsis", ELLIPSIS),
     ("user", USER),
     ("square-dashed", SQUARE_DASHED),
+    ("audio-lines", AUDIO_LINES),
+    ("download", DOWNLOAD),
+    ("upload", UPLOAD),
+    ("file-input", FILE_INPUT),
+    ("file-output", FILE_OUTPUT),
 ];

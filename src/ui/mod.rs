@@ -5,14 +5,27 @@ pub mod deck;
 pub mod editor;
 pub mod gallery;
 pub mod inspector;
+pub mod settings;
 pub mod sidebar;
 pub mod titlebar;
 
-use crate::device::{self as dev, DeviceCommand, DeviceEvent, DeviceHandle, DeviceInfo, KeyImage, KeyLayout};
+use crate::actions::{self, Effect, live::Live};
+use crate::device::{
+    self as dev, DeviceCommand, DeviceEvent, DeviceHandle, DeviceInfo, KeyImage, KeyLayout,
+};
 use crate::i18n::{self, Lang, tr};
+use crate::platform::{
+    self, Executor,
+    tray::{Tray, TrayEvent},
+};
+use crate::profile::settings::{LangPref, Settings, ThemePref};
+use crate::profile::store::{self, Autosave};
 use crate::theme::{self, Theme, fonts, icons};
 use components::{CommandItem, CommandPalette, ToastKind, toast};
+use crossbeam_channel::Receiver;
+use editor::FileTarget;
 use eframe::egui;
+use std::time::{Duration, Instant};
 
 /// What the UI knows about the device.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -20,7 +33,10 @@ pub enum DeviceStatus {
     #[default]
     Searching,
     Connected(DeviceInfo),
-    Busy { model_name: &'static str, elgato_app_running: bool },
+    Busy {
+        model_name: &'static str,
+        elgato_app_running: bool,
+    },
     Error(String),
 }
 
@@ -28,30 +44,84 @@ pub struct BismuthApp {
     device: DeviceHandle,
     status: DeviceStatus,
     pressed: Vec<bool>,
+    /// Slider value (mirrors `settings.brightness`).
     brightness: f32,
     show_gallery: bool,
     gallery: gallery::GalleryState,
     palette: CommandPalette,
     editor: editor::Editor,
+    settings: Settings,
+    saved_settings: Settings,
+    settings_open: bool,
+    autosave: Autosave,
+    last_save: Instant,
+    executor: Executor,
+    live: Live,
+    focus: Receiver<String>,
+    own_exe: String,
+    /// Profile to return to when the focused app no longer matches an auto profile.
+    auto_base: Option<String>,
+    tray: Option<Tray>,
+    quitting: bool,
+    last_activity: Instant,
+    screen_off: bool,
+    /// Whether the theme in use is dark (to notice the title bar toggle).
+    applied_dark: bool,
 }
 
 impl BismuthApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
         fonts::install(&cc.egui_ctx);
-        let dark = cc.egui_ctx.system_theme().is_none_or(|t| t == egui::Theme::Dark);
-        theme::apply(&cc.egui_ctx, if dark { Theme::DARK } else { Theme::LIGHT });
-        i18n::set_lang(Lang::from_system());
+        let settings = Settings::load();
         let ctx = cc.egui_ctx.clone();
-        let device = DeviceHandle::spawn(move || ctx.request_repaint());
+        apply_language(settings.language);
+        let applied_dark = apply_theme(&ctx, settings.theme);
+
+        let wake = |ctx: &egui::Context| {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
+        let device = DeviceHandle::spawn(wake(&ctx));
+        let profiles = store::load_all();
+        let autosave = Autosave::new(&profiles);
+        let mut editor = editor::Editor::new(profiles, default_layout().key_count());
+        if let Some(i) = editor.profile_by_id(&settings.last_profile) {
+            editor.set_profile(i);
+        }
+        let tray = match Tray::new(tr("tray.show"), tr("tray.quit"), wake(&ctx)) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                log::warn!("tray icon unavailable: {e}");
+                None
+            }
+        };
+        if start_hidden && tray.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
         Self {
             device,
             status: DeviceStatus::Searching,
             pressed: Vec::new(),
-            brightness: 70.0,
+            brightness: settings.brightness as f32,
             show_gallery: false,
             gallery: gallery::GalleryState::default(),
             palette: CommandPalette::default(),
-            editor: editor::Editor::new(default_layout().key_count()),
+            editor,
+            saved_settings: settings.clone(),
+            settings,
+            settings_open: false,
+            autosave,
+            last_save: Instant::now(),
+            executor: Executor::spawn(wake(&ctx)),
+            live: Live::spawn(wake(&ctx)),
+            focus: platform::watch_active_app(wake(&ctx)),
+            own_exe: platform::own_exe_name(),
+            auto_base: None,
+            tray,
+            quitting: false,
+            last_activity: Instant::now(),
+            screen_off: false,
+            applied_dark,
         }
     }
 
@@ -59,15 +129,29 @@ impl BismuthApp {
         for e in self.device.poll() {
             match e {
                 DeviceEvent::Searching => self.status = DeviceStatus::Searching,
-                DeviceEvent::Busy { model_name, elgato_app_running } => {
-                    self.status = DeviceStatus::Busy { model_name, elgato_app_running }
+                DeviceEvent::Busy {
+                    model_name,
+                    elgato_app_running,
+                } => {
+                    self.status = DeviceStatus::Busy {
+                        model_name,
+                        elgato_app_running,
+                    }
                 }
                 DeviceEvent::Connected(info) => {
-                    toast(ctx, ToastKind::Success, tr("toast.connected"), format!("{} · {}", info.model_name, info.serial));
+                    toast(
+                        ctx,
+                        ToastKind::Success,
+                        tr("toast.connected"),
+                        format!("{} · {}", info.model_name, info.serial),
+                    );
                     self.pressed = vec![false; info.layout.key_count()];
                     self.editor.fit(info.layout);
                     self.editor.resync();
-                    self.device.send(DeviceCommand::SetBrightness(self.brightness as u8));
+                    self.screen_off = false;
+                    self.last_activity = Instant::now();
+                    self.device
+                        .send(DeviceCommand::SetBrightness(self.settings.brightness));
                     self.status = DeviceStatus::Connected(info);
                 }
                 DeviceEvent::Disconnected => {
@@ -81,7 +165,13 @@ impl BismuthApp {
                     if let Some(p) = self.pressed.get_mut(k as usize) {
                         *p = true;
                     }
-                    self.on_key_down(k as usize);
+                    self.last_activity = Instant::now();
+                    if self.screen_off {
+                        // The first press only wakes the deck.
+                        self.wake_screen();
+                    } else {
+                        self.press(ctx, k as usize);
+                    }
                 }
                 DeviceEvent::KeyUp(k) => {
                     if let Some(p) = self.pressed.get_mut(k as usize) {
@@ -103,43 +193,314 @@ impl BismuthApp {
         }
     }
 
-    /// Actions that already work in phase 2 (pure UI / device state).
-    fn on_key_down(&mut self, k: usize) {
-        let Some(cfg) = self.editor.key(k).cloned() else { return };
-        let pages = self.editor.current().pages.len();
-        let page = self.editor.page;
-        match cfg.action.as_str() {
-            "nav.next_page" => self.editor.set_page((page + 1) % pages),
-            "nav.prev_page" => self.editor.set_page((page + pages - 1) % pages),
-            "nav.goto_page" => {
-                if let Ok(n) = cfg.param.trim().parse::<usize>() {
-                    self.editor.set_page(n.saturating_sub(1));
+    /// A key was pressed (on the device, or "run" in the UI).
+    fn press(&mut self, ctx: &egui::Context, k: usize) {
+        let Some(cfg) = self.editor.key(k).cloned() else {
+            return;
+        };
+        let (profile, page) = (self.editor.profile, self.editor.page);
+        for effect in actions::press(&cfg) {
+            match effect {
+                Effect::NextPage => self.editor.step_tab(1),
+                Effect::PrevPage => self.editor.step_tab(-1),
+                Effect::GotoPage(n) => self.editor.goto_tab(n),
+                Effect::OpenFolder(id) => self.editor.open_folder(id),
+                Effect::Back => self.editor.back(),
+                Effect::Profile(name) => {
+                    match self
+                        .editor
+                        .profiles
+                        .iter()
+                        .position(|p| p.name.trim().eq_ignore_ascii_case(&name))
+                    {
+                        Some(i) => {
+                            self.auto_base = None;
+                            self.editor.set_profile(i);
+                        }
+                        None => toast(ctx, ToastKind::Error, tr("toast.profile_missing"), name),
+                    }
+                }
+                Effect::Brightness(d) => {
+                    let b = (self.settings.brightness as i16 + d as i16).clamp(0, 100) as u8;
+                    self.set_brightness(b);
+                }
+                Effect::Toggle => {
+                    if let Some(Some(key)) = self
+                        .editor
+                        .profiles
+                        .get_mut(profile)
+                        .and_then(|p| p.key_mut(page, k))
+                    {
+                        key.state = !key.state;
+                    }
+                }
+                Effect::Os(tasks) => self.executor.run(tasks),
+            }
+        }
+    }
+
+    fn set_brightness(&mut self, b: u8) {
+        self.settings.brightness = b;
+        self.brightness = b as f32;
+        if !self.screen_off {
+            self.device.send(DeviceCommand::SetBrightness(b));
+        }
+    }
+
+    fn wake_screen(&mut self) {
+        self.screen_off = false;
+        self.device
+            .send(DeviceCommand::SetBrightness(self.settings.brightness));
+    }
+
+    fn screensaver(&mut self, ctx: &egui::Context) {
+        let mins = self.settings.screensaver_minutes;
+        if mins == 0 || !matches!(self.status, DeviceStatus::Connected(_)) {
+            if self.screen_off {
+                self.wake_screen();
+            }
+            return;
+        }
+        let limit = Duration::from_secs(mins as u64 * 60);
+        let idle = self.last_activity.elapsed();
+        if !self.screen_off && idle >= limit {
+            self.screen_off = true;
+            self.device.send(DeviceCommand::SetBrightness(0));
+        } else if !self.screen_off {
+            ctx.request_repaint_after(limit - idle);
+        }
+    }
+
+    /// Follow the focused application (only profiles that list it; otherwise go back).
+    fn auto_switch(&mut self, ctx: &egui::Context) {
+        for app in self.focus.try_iter().collect::<Vec<_>>() {
+            if !self.settings.auto_switch || app == self.own_exe {
+                continue;
+            }
+            let matched = self
+                .editor
+                .profiles
+                .iter()
+                .position(|p| p.apps.iter().any(|a| a.trim().eq_ignore_ascii_case(&app)));
+            match matched {
+                Some(i) if i != self.editor.profile => {
+                    if self.auto_base.is_none() {
+                        self.auto_base = Some(self.editor.current().id.clone());
+                    }
+                    self.editor.set_profile(i);
+                    toast(
+                        ctx,
+                        ToastKind::Info,
+                        tr("toast.profile_auto"),
+                        self.editor.current().name.clone(),
+                    );
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(base) = self.auto_base.take()
+                        && let Some(i) = self.editor.profile_by_id(&base)
+                    {
+                        self.editor.set_profile(i);
+                    }
                 }
             }
-            "dev.brightness_up" | "dev.brightness_down" => {
-                let d = if cfg.action.ends_with("up") { 10.0 } else { -10.0 };
-                self.brightness = (self.brightness + d).clamp(0.0, 100.0);
-                self.device.send(DeviceCommand::SetBrightness(self.brightness as u8));
+        }
+    }
+
+    fn handle_tray(&mut self, ctx: &egui::Context) {
+        let events = self.tray.as_ref().map(Tray::poll).unwrap_or_default();
+        for e in events {
+            match e {
+                TrayEvent::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayEvent::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
-            _ => {}
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.settings.close_to_tray
+            && self.tray.is_some()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+
+    fn handle_files(&mut self, ctx: &egui::Context) {
+        for (target, path) in self.editor.files.poll() {
+            match target {
+                FileTarget::ImportProfile => {
+                    match std::fs::read_to_string(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|s| store::parse(&s))
+                    {
+                        Ok(mut p) => {
+                            p.id = crate::profile::new_id();
+                            if p.name.trim().is_empty() {
+                                p.name = path
+                                    .file_stem()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                            }
+                            p.fit(self.editor.key_count());
+                            toast(
+                                ctx,
+                                ToastKind::Success,
+                                tr("toast.imported"),
+                                p.name.clone(),
+                            );
+                            self.editor.profiles.push(p);
+                            self.editor.set_profile(self.editor.profiles.len() - 1);
+                        }
+                        Err(e) => toast(ctx, ToastKind::Error, tr("toast.import_failed"), e),
+                    }
+                }
+                FileTarget::ExportProfile(i) => {
+                    let Some(p) = self.editor.profiles.get(i) else {
+                        continue;
+                    };
+                    match store::write_atomic(&path, store::to_toml(p).as_bytes()) {
+                        Ok(()) => toast(
+                            ctx,
+                            ToastKind::Success,
+                            tr("toast.exported"),
+                            path.display().to_string(),
+                        ),
+                        Err(e) => toast(
+                            ctx,
+                            ToastKind::Error,
+                            tr("toast.export_failed"),
+                            e.to_string(),
+                        ),
+                    }
+                }
+                FileTarget::KeyParam {
+                    profile,
+                    page,
+                    key,
+                    step,
+                } => {
+                    let file = path.to_string_lossy().into_owned();
+                    let Some(pi) = self.editor.profile_by_id(&profile) else {
+                        continue;
+                    };
+                    let Some(page) = self.editor.profiles[pi].page_index(page) else {
+                        continue;
+                    };
+                    let Some(Some(k)) = self.editor.profiles[pi].key_mut(page, key) else {
+                        continue;
+                    };
+                    match step.and_then(|s| k.steps.get_mut(s)) {
+                        Some(s) => s.param = file,
+                        None if step.is_none() => {
+                            if k.action == actions::OPEN_APP
+                                && let Some(png) = platform::cache_exe_icon(&file)
+                            {
+                                k.image = png;
+                            }
+                            k.param = file;
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Persist profiles (when changed) and settings; cheap when nothing changed.
+    fn save(&mut self, force: bool) {
+        if !force && self.last_save.elapsed() < Duration::from_millis(800) {
+            return;
+        }
+        self.last_save = Instant::now();
+        self.autosave.save(&self.editor.profiles);
+        self.settings.last_profile = self.editor.current().id.clone();
+        if self.settings != self.saved_settings {
+            if self.settings.autostart != self.saved_settings.autostart
+                && let Err(e) = platform::set_autostart(self.settings.autostart)
+            {
+                log::error!("autostart: {e}");
+                self.settings.autostart = self.saved_settings.autostart;
+            }
+            self.settings.save();
+            self.saved_settings = self.settings.clone();
         }
     }
 
     fn commands(&self) -> Vec<CommandItem> {
         vec![
-            CommandItem { id: "theme", label: tr("cmd.toggle_theme").into(), icon: icons::PALETTE, shortcut: None },
-            CommandItem { id: "gallery", label: tr("cmd.toggle_gallery").into(), icon: icons::LAYOUT_GRID, shortcut: Some("F12") },
-            CommandItem { id: "language", label: tr("cmd.language").into(), icon: icons::LANGUAGES, shortcut: None },
-            CommandItem { id: "test_pattern", label: tr("cmd.test_pattern").into(), icon: icons::SPARKLES, shortcut: None },
-            CommandItem { id: "reset", label: tr("cmd.reset_device").into(), icon: icons::REFRESH_CW, shortcut: None },
+            CommandItem {
+                id: "settings",
+                label: tr("cmd.settings").into(),
+                icon: icons::SETTINGS,
+                shortcut: Some("Ctrl+,"),
+            },
+            CommandItem {
+                id: "theme",
+                label: tr("cmd.toggle_theme").into(),
+                icon: icons::PALETTE,
+                shortcut: None,
+            },
+            CommandItem {
+                id: "language",
+                label: tr("cmd.language").into(),
+                icon: icons::LANGUAGES,
+                shortcut: None,
+            },
+            CommandItem {
+                id: "import",
+                label: tr("profile.import").into(),
+                icon: icons::FILE_INPUT,
+                shortcut: None,
+            },
+            CommandItem {
+                id: "export",
+                label: tr("profile.export").into(),
+                icon: icons::FILE_OUTPUT,
+                shortcut: None,
+            },
+            CommandItem {
+                id: "gallery",
+                label: tr("cmd.toggle_gallery").into(),
+                icon: icons::LAYOUT_GRID,
+                shortcut: Some("F12"),
+            },
+            CommandItem {
+                id: "test_pattern",
+                label: tr("cmd.test_pattern").into(),
+                icon: icons::SPARKLES,
+                shortcut: None,
+            },
+            CommandItem {
+                id: "reset",
+                label: tr("cmd.reset_device").into(),
+                icon: icons::REFRESH_CW,
+                shortcut: None,
+            },
         ]
     }
 
     fn run_command(&mut self, ctx: &egui::Context, id: &str) {
         match id {
+            "settings" => self.settings_open = true,
             "theme" => theme::toggle(ctx),
             "gallery" => self.show_gallery = !self.show_gallery,
-            "language" => i18n::set_lang(if i18n::lang() == Lang::En { Lang::De } else { Lang::En }),
+            "language" => {
+                self.settings.language = if i18n::lang() == Lang::En {
+                    LangPref::De
+                } else {
+                    LangPref::En
+                };
+                apply_language(self.settings.language);
+            }
+            "import" => deck::import_profile(ctx, &self.editor),
+            "export" => deck::export_profile(ctx, &self.editor),
             "reset" => self.device.send(DeviceCommand::Reset),
             "test_pattern" => {
                 if let DeviceStatus::Connected(info) = &self.status {
@@ -151,6 +512,8 @@ impl BismuthApp {
                             image: KeyImage::solid(info.layout.key_size, [c.r(), c.g(), c.b()]),
                         });
                     }
+                    // Show the real keys again on the next change.
+                    self.editor.resync();
                 }
             }
             _ => {}
@@ -158,16 +521,60 @@ impl BismuthApp {
     }
 }
 
+fn apply_language(pref: LangPref) {
+    i18n::set_lang(match pref {
+        LangPref::System => Lang::from_system(),
+        LangPref::En => Lang::En,
+        LangPref::De => Lang::De,
+    });
+}
+
+/// Returns whether the applied theme is dark.
+fn apply_theme(ctx: &egui::Context, pref: ThemePref) -> bool {
+    let dark = match pref {
+        ThemePref::System => ctx.system_theme().is_none_or(|t| t == egui::Theme::Dark),
+        ThemePref::Dark => true,
+        ThemePref::Light => false,
+    };
+    theme::apply(ctx, if dark { Theme::DARK } else { Theme::LIGHT });
+    dark
+}
+
 impl eframe::App for BismuthApp {
+    /// Runs before every frame and also while the window is hidden in the tray,
+    /// so the deck keeps working without a visible window.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_device_events(ctx);
+        for e in self.executor.errors() {
+            toast(ctx, ToastKind::Error, tr("toast.action_failed"), e.0);
+        }
+        self.auto_switch(ctx);
+        self.handle_tray(ctx);
+        self.handle_files(ctx);
+        if let Some(k) = self.editor.run_request.take() {
+            self.press(ctx, k);
+        }
+        self.editor.live = self.live.get();
+        self.screensaver(ctx);
+        let layout = self.layout();
+        if matches!(self.status, DeviceStatus::Connected(_)) {
+            self.editor.sync_device(ctx, &self.device, layout);
+        }
+        self.save(false);
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.handle_device_events(&ctx);
 
         if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
             self.show_gallery = !self.show_gallery;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.palette.toggle();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.settings_open = true;
         }
 
         let t = theme::current(&ctx);
@@ -179,13 +586,18 @@ impl eframe::App for BismuthApp {
         if bar.toggle_gallery {
             self.show_gallery = !self.show_gallery;
         }
+        if bar.open_settings {
+            self.settings_open = true;
+        }
 
         let layout = self.layout();
         let mut open_palette = false;
         if self.show_gallery {
-            egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(t.bg)).show(ui, |ui| {
-                open_palette = gallery::gallery(ui, &mut self.gallery);
-            });
+            egui::CentralPanel::no_frame()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ui, |ui| {
+                    open_palette = gallery::gallery(ui, &mut self.gallery);
+                });
         } else {
             let line = egui::Stroke::new(1.0, t.border);
             egui::Panel::right("action-sidebar")
@@ -194,15 +606,29 @@ impl eframe::App for BismuthApp {
                 .show(ui, |ui| sidebar::sidebar(ui, &mut self.editor));
             egui::Panel::bottom("inspector")
                 .resizable(true)
-                .default_size(240.0)
-                .size_range(160.0..=420.0)
+                .default_size(260.0)
+                .size_range(160.0..=480.0)
                 .frame(egui::Frame::new().fill(t.card).stroke(line))
                 .show(ui, |ui| inspector::inspector(ui, &mut self.editor, layout));
-            egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(t.bg)).show(ui, |ui| {
-                if let Some(b) = deck::deck(ui, &mut self.editor, &self.status, layout, &self.pressed, &mut self.brightness) {
-                    self.device.send(DeviceCommand::SetBrightness(b));
-                }
-            });
+            let before = self.editor.profile;
+            egui::CentralPanel::no_frame()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ui, |ui| {
+                    if let Some(b) = deck::deck(
+                        ui,
+                        &mut self.editor,
+                        &self.status,
+                        layout,
+                        &self.pressed,
+                        &mut self.brightness,
+                    ) {
+                        self.set_brightness(b);
+                    }
+                });
+            if self.editor.profile != before {
+                // A manual choice ends the automatic switch.
+                self.auto_base = None;
+            }
             deck::drag_ghost(&ctx, &mut self.editor, layout);
             // Delete clears the selected key (unless a text field has focus).
             if ctx.memory(|m| m.focused().is_none())
@@ -212,23 +638,53 @@ impl eframe::App for BismuthApp {
                 self.editor.set_key(k, None);
             }
         }
-        if matches!(self.status, DeviceStatus::Connected(_)) {
-            self.editor.sync_device(&ctx, &self.device, layout);
-        }
         if open_palette {
             self.palette.toggle();
+        }
+
+        let before = (self.settings.theme, self.settings.language);
+        settings::settings_dialog(&ctx, &mut self.settings_open, &mut self.settings);
+        if self.settings.brightness as f32 != self.brightness {
+            self.set_brightness(self.settings.brightness);
+        }
+        if before.0 != self.settings.theme {
+            self.applied_dark = apply_theme(&ctx, self.settings.theme);
+        }
+        if before.1 != self.settings.language {
+            apply_language(self.settings.language);
         }
 
         let items = self.commands();
         if let Some(id) = self.palette.show(&ctx, &items) {
             self.run_command(&ctx, id);
         }
+        // The title bar / palette toggle the theme directly: remember it as a choice.
+        let dark = theme::current(&ctx).is_dark();
+        if dark != self.applied_dark {
+            self.applied_dark = dark;
+            self.settings.theme = if dark {
+                ThemePref::Dark
+            } else {
+                ThemePref::Light
+            };
+        }
         components::toast::show(&ctx);
         titlebar::resize_handles(&ctx);
+    }
+
+    fn on_exit(&mut self) {
+        self.save(true);
     }
 }
 
 /// Layout used while no device is connected (the first known model).
 fn default_layout() -> KeyLayout {
-    dev::known_models().first().map(|m| m.layout()).unwrap_or(KeyLayout { rows: 3, cols: 5, key_size: 72 })
+    dev::known_models()
+        .first()
+        .map(|m| m.layout())
+        .unwrap_or(KeyLayout {
+            rows: 3,
+            cols: 5,
+            key_size: 72,
+        })
 }

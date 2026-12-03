@@ -15,13 +15,19 @@ pub struct KeyVisual {
     pub foreground: [u8; 3],
     /// A Lucide glyph (one codepoint), or empty.
     pub icon: String,
+    /// Path of a PNG drawn instead of the glyph (e.g. an app icon), or empty.
+    pub image: String,
     pub title: String,
 }
 
 impl KeyVisual {
     /// Black, empty key (what an unassigned key shows on the device).
     pub fn blank() -> Self {
-        Self { background: [0, 0, 0], foreground: [250, 250, 250], ..Default::default() }
+        Self {
+            background: [0, 0, 0],
+            foreground: [250, 250, 250],
+            ..Default::default()
+        }
     }
 
     pub fn hash64(&self) -> u64 {
@@ -94,9 +100,13 @@ pub fn key_svg(v: &KeyVisual) -> String {
         hex(v.background)
     );
     let title = v.title.trim();
-    let has_icon = !v.icon.is_empty();
-    if has_icon {
-        let (size, y) = if title.is_empty() { (36.0, 36.0) } else { (28.0, 29.0) };
+    let has_icon = !v.icon.is_empty() || !v.image.is_empty();
+    if !v.icon.is_empty() {
+        let (size, y) = if title.is_empty() {
+            (36.0, 36.0)
+        } else {
+            (28.0, 29.0)
+        };
         svg += &format!(
             r#"<text x="36" y="{y}" font-family="{}" font-size="{size}" fill="{fg}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
             icon_family(),
@@ -104,7 +114,11 @@ pub fn key_svg(v: &KeyVisual) -> String {
         );
     }
     if !title.is_empty() {
-        let (size, y) = if has_icon { (title_size(title, 11.0), 60.0) } else { (title_size(title, 15.0), 36.0) };
+        let (size, y) = if has_icon {
+            (title_size(title, 11.0), 60.0)
+        } else {
+            (title_size(title, 15.0), 36.0)
+        };
         svg += &format!(
             r#"<text x="36" y="{y}" font-family="Inter" font-weight="500" font-size="{size:.1}" fill="{fg}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
             escape(title)
@@ -116,20 +130,70 @@ pub fn key_svg(v: &KeyVisual) -> String {
 
 /// Render a key at `size`×`size` pixels (upright; the device layer rotates it).
 pub fn render_key(v: &KeyVisual, size: u32) -> RgbImage {
-    let opts = usvg::Options { fontdb: fontdb(), ..Default::default() };
+    let opts = usvg::Options {
+        fontdb: fontdb(),
+        ..Default::default()
+    };
     let mut img = RgbImage::from_pixel(size, size, image::Rgb(v.background));
     let Ok(tree) = usvg::Tree::from_str(&key_svg(v), &opts) else {
         log::warn!("invalid key svg");
         return img;
     };
-    let Some(mut pixmap) = tiny_skia::Pixmap::new(size, size) else { return img };
+    let Some(mut pixmap) = tiny_skia::Pixmap::new(size, size) else {
+        return img;
+    };
     let s = size as f32 / 72.0;
-    resvg::render(&tree, tiny_skia::Transform::from_scale(s, s), &mut pixmap.as_mut());
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(s, s),
+        &mut pixmap.as_mut(),
+    );
     // Background is opaque, so premultiplied RGB equals straight RGB.
     for (dst, src) in img.pixels_mut().zip(pixmap.pixels()) {
         dst.0 = [src.red(), src.green(), src.blue()];
     }
+    if !v.image.is_empty() {
+        draw_image(&mut img, &v.image, !title_is_empty(v));
+    }
     img
+}
+
+fn title_is_empty(v: &KeyVisual) -> bool {
+    v.title.trim().is_empty()
+}
+
+/// Blend a picture into the icon area (same place and size as a glyph would take).
+fn draw_image(img: &mut RgbImage, path: &str, with_title: bool) {
+    let Ok(src) = image::open(path) else {
+        log::warn!("cannot load key image {path}");
+        return;
+    };
+    let size = img.width() as f32;
+    let (box_size, center_y) = if with_title {
+        (0.50 * size, 29.0 / 72.0 * size)
+    } else {
+        (0.66 * size, 0.5 * size)
+    };
+    let src = src.to_rgba8();
+    let scale = box_size / src.width().max(src.height()) as f32;
+    let (w, h) = (
+        ((src.width() as f32 * scale).round() as u32).max(1),
+        ((src.height() as f32 * scale).round() as u32).max(1),
+    );
+    let src = image::imageops::resize(&src, w, h, image::imageops::FilterType::Lanczos3);
+    let x0 = ((size - w as f32) / 2.0).round() as i64;
+    let y0 = (center_y - h as f32 / 2.0).round() as i64;
+    for (x, y, p) in src.enumerate_pixels() {
+        let (dx, dy) = (x0 + x as i64, y0 + y as i64);
+        if dx < 0 || dy < 0 || dx >= img.width() as i64 || dy >= img.height() as i64 {
+            continue;
+        }
+        let a = p.0[3] as u32;
+        let d = img.get_pixel_mut(dx as u32, dy as u32);
+        for c in 0..3 {
+            d.0[c] = ((p.0[c] as u32 * a + d.0[c] as u32 * (255 - a)) / 255) as u8;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -149,27 +213,59 @@ mod tests {
             foreground: [250, 250, 250],
             icon: crate::theme::icons::PLAY.to_owned(),
             title: "Play & <go>".into(),
+            ..Default::default()
         };
         let img = render_key(&v, 72);
         assert_eq!(img.dimensions(), (72, 72));
         let bright = img.pixels().filter(|p| p.0[0] > 128).count();
-        assert!(bright > 40, "expected visible glyphs, got {bright} bright pixels");
+        assert!(
+            bright > 40,
+            "expected visible glyphs, got {bright} bright pixels"
+        );
         // Icon sits in the upper part, title in the lower part.
-        let upper = img.enumerate_pixels().filter(|(_, y, p)| *y < 44 && p.0[0] > 128).count();
-        let lower = img.enumerate_pixels().filter(|(_, y, p)| *y >= 50 && p.0[0] > 128).count();
+        let upper = img
+            .enumerate_pixels()
+            .filter(|(_, y, p)| *y < 44 && p.0[0] > 128)
+            .count();
+        let lower = img
+            .enumerate_pixels()
+            .filter(|(_, y, p)| *y >= 50 && p.0[0] > 128)
+            .count();
         assert!(upper > 10 && lower > 10, "upper {upper}, lower {lower}");
     }
 
     #[test]
     fn scales_with_key_size() {
-        let v = KeyVisual { title: "A".into(), ..KeyVisual::blank() };
+        let v = KeyVisual {
+            title: "A".into(),
+            ..KeyVisual::blank()
+        };
         assert_eq!(render_key(&v, 96).dimensions(), (96, 96));
     }
 
     #[test]
     fn hash_changes_with_content() {
         let a = KeyVisual::blank();
-        let b = KeyVisual { title: "x".into(), ..KeyVisual::blank() };
+        let b = KeyVisual {
+            title: "x".into(),
+            ..KeyVisual::blank()
+        };
         assert_ne!(a.hash64(), b.hash64());
+    }
+
+    #[test]
+    fn draws_png_images() {
+        let path = std::env::temp_dir().join(format!("bismuth-img-{}.png", std::process::id()));
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]))
+            .save(&path)
+            .unwrap();
+        let v = KeyVisual {
+            image: path.to_string_lossy().into_owned(),
+            ..KeyVisual::blank()
+        };
+        let img = render_key(&v, 72);
+        assert_eq!(img.get_pixel(36, 36).0, [255, 0, 0]);
+        assert_eq!(img.get_pixel(1, 1).0, [0, 0, 0]);
+        let _ = std::fs::remove_file(path);
     }
 }

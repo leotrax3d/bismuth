@@ -15,6 +15,21 @@ crossbeam-channel = "0.5"
 log = "0.4"
 env_logger = "0.11"
 resvg = { version = "0.50", default-features = false, features = ["text"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
+enigo = "0.6.1"
+sysinfo = "0.40.5"
+chrono = "0.4.45"
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "flac"] }
+rfd = "0.18.0"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[target."cfg(windows)".dependencies]
+tray-icon = "0.28.0"
+windows-sys = { version = "0.101.0", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Foundation", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_System_Registry"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.8", features = ["blocking"] }
+x11rb = "0.14.0"

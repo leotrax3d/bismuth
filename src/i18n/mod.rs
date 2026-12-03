@@ -22,7 +22,11 @@ impl Lang {
             .iter()
             .find_map(|k| std::env::var(k).ok())
             .unwrap_or_default();
-        if env.to_lowercase().starts_with("de") || system_is_german() { Lang::De } else { Lang::En }
+        if env.to_lowercase().starts_with("de") || system_is_german() {
+            Lang::De
+        } else {
+            Lang::En
+        }
     }
 }
 
@@ -47,7 +51,11 @@ pub fn set_lang(lang: Lang) {
 }
 
 pub fn lang() -> Lang {
-    if LANG.load(Ordering::Relaxed) == Lang::De as u8 { Lang::De } else { Lang::En }
+    if LANG.load(Ordering::Relaxed) == Lang::De as u8 {
+        Lang::De
+    } else {
+        Lang::En
+    }
 }
 
 /// Translate `key`. Unknown keys are returned unchanged (and are caught by a test).
@@ -64,33 +72,77 @@ pub fn tr(key: &'static str) -> &'static str {
 /// (key, English, German)
 pub static STRINGS: &[(&str, &str, &str)] = &[
     ("app.name", "Bismuth", "Bismuth"),
-    ("app.tagline", "Open-source Stream Deck controller", "Open-Source-Controller für Stream Decks"),
-    ("app.disclaimer", "Not affiliated with Elgato or Corsair.", "Nicht mit Elgato oder Corsair verbunden."),
+    (
+        "app.tagline",
+        "Open-source Stream Deck controller",
+        "Open-Source-Controller für Stream Decks",
+    ),
+    (
+        "app.disclaimer",
+        "Not affiliated with Elgato or Corsair.",
+        "Nicht mit Elgato oder Corsair verbunden.",
+    ),
     ("titlebar.minimize", "Minimize", "Minimieren"),
     ("titlebar.maximize", "Maximize", "Maximieren"),
     ("titlebar.restore", "Restore", "Wiederherstellen"),
     ("titlebar.close", "Close", "Schließen"),
     ("titlebar.theme", "Toggle theme", "Design wechseln"),
-    ("titlebar.gallery", "Component gallery (F12)", "Komponenten-Galerie (F12)"),
+    (
+        "titlebar.gallery",
+        "Component gallery (F12)",
+        "Komponenten-Galerie (F12)",
+    ),
     ("device.title", "Device", "Gerät"),
-    ("device.searching", "Searching for a Stream Deck…", "Suche nach einem Stream Deck…"),
-    ("device.searching.hint", "Plug in a supported device. It is detected automatically.", "Schließe ein unterstütztes Gerät an. Es wird automatisch erkannt."),
+    (
+        "device.searching",
+        "Searching for a Stream Deck…",
+        "Suche nach einem Stream Deck…",
+    ),
+    (
+        "device.searching.hint",
+        "Plug in a supported device. It is detected automatically.",
+        "Schließe ein unterstütztes Gerät an. Es wird automatisch erkannt.",
+    ),
     ("device.connected", "Connected", "Verbunden"),
     ("device.disconnected", "Disconnected", "Getrennt"),
     ("device.busy", "Device in use", "Gerät belegt"),
-    ("device.busy.elgato", "The Elgato Stream Deck app is using this device. Quit it (also from the tray) so Bismuth can connect.", "Die Elgato-Stream-Deck-App verwendet dieses Gerät. Beende sie (auch im Infobereich), damit Bismuth sich verbinden kann."),
-    ("device.busy.other", "Another application is using this device. Close it so Bismuth can connect.", "Eine andere Anwendung verwendet dieses Gerät. Schließe sie, damit Bismuth sich verbinden kann."),
-    ("device.busy.linux", "On Linux, also check that the udev rule is installed.", "Prüfe unter Linux auch, ob die udev-Regel installiert ist."),
+    (
+        "device.busy.elgato",
+        "The Elgato Stream Deck app is using this device. Quit it (also from the tray) so Bismuth can connect.",
+        "Die Elgato-Stream-Deck-App verwendet dieses Gerät. Beende sie (auch im Infobereich), damit Bismuth sich verbinden kann.",
+    ),
+    (
+        "device.busy.other",
+        "Another application is using this device. Close it so Bismuth can connect.",
+        "Eine andere Anwendung verwendet dieses Gerät. Schließe sie, damit Bismuth sich verbinden kann.",
+    ),
+    (
+        "device.busy.linux",
+        "On Linux, also check that the udev rule is installed.",
+        "Prüfe unter Linux auch, ob die udev-Regel installiert ist.",
+    ),
     ("device.firmware", "Firmware", "Firmware"),
     ("device.serial", "Serial number", "Seriennummer"),
     ("device.keys", "Keys", "Tasten"),
     ("device.brightness", "Brightness", "Helligkeit"),
-    ("device.preview", "Live key preview – press a key on the device.", "Live-Vorschau – drücke eine Taste am Gerät."),
+    (
+        "device.preview",
+        "Live key preview – press a key on the device.",
+        "Live-Vorschau – drücke eine Taste am Gerät.",
+    ),
     ("device.error", "Device error", "Gerätefehler"),
     ("toast.connected", "Device connected", "Gerät verbunden"),
-    ("toast.disconnected", "Device disconnected", "Gerät getrennt"),
+    (
+        "toast.disconnected",
+        "Device disconnected",
+        "Gerät getrennt",
+    ),
     ("gallery.title", "Component gallery", "Komponenten-Galerie"),
-    ("gallery.subtitle", "All building blocks of the Bismuth design system. Press F12 to close.", "Alle Bausteine des Bismuth-Designsystems. F12 schließt die Galerie."),
+    (
+        "gallery.subtitle",
+        "All building blocks of the Bismuth design system. Press F12 to close.",
+        "Alle Bausteine des Bismuth-Designsystems. F12 schließt die Galerie.",
+    ),
     ("gallery.tokens", "Color tokens", "Farb-Tokens"),
     ("gallery.typography", "Typography", "Typografie"),
     ("gallery.buttons", "Buttons", "Buttons"),
@@ -103,8 +155,16 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("gallery.scroll", "Scroll area", "Scrollbereich"),
     ("gallery.language", "Language", "Sprache"),
     ("gallery.heading", "Heading", "Überschrift"),
-    ("gallery.body", "The quick brown fox jumps over the lazy dog.", "Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich."),
-    ("gallery.muted", "Muted helper text for descriptions.", "Gedämpfter Hilfstext für Beschreibungen."),
+    (
+        "gallery.body",
+        "The quick brown fox jumps over the lazy dog.",
+        "Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich.",
+    ),
+    (
+        "gallery.muted",
+        "Muted helper text for descriptions.",
+        "Gedämpfter Hilfstext für Beschreibungen.",
+    ),
     ("gallery.row", "Row", "Zeile"),
     ("button.default", "Default", "Standard"),
     ("button.secondary", "Secondary", "Sekundär"),
@@ -124,38 +184,94 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("select.option.obs", "Streaming", "Streaming"),
     ("select.option.work", "Work", "Arbeit"),
     ("select.option.gaming", "Gaming", "Gaming"),
-    ("switch.autostart", "Start with system", "Mit dem System starten"),
+    (
+        "switch.autostart",
+        "Start with system",
+        "Mit dem System starten",
+    ),
     ("switch.screensaver", "Screensaver", "Bildschirmschoner"),
     ("tabs.keys", "Keys", "Tasten"),
     ("tabs.pages", "Pages", "Seiten"),
     ("tabs.settings", "Settings", "Einstellungen"),
-    ("tabs.content.keys", "Assign actions to keys by dragging them from the sidebar.", "Weise Tasten Aktionen zu, indem du sie aus der Seitenleiste ziehst."),
-    ("tabs.content.pages", "Each profile can have several pages.", "Jedes Profil kann mehrere Seiten haben."),
-    ("tabs.content.settings", "Device-specific settings live here.", "Hier liegen gerätespezifische Einstellungen."),
+    (
+        "tabs.content.keys",
+        "Assign actions to keys by dragging them from the sidebar.",
+        "Weise Tasten Aktionen zu, indem du sie aus der Seitenleiste ziehst.",
+    ),
+    (
+        "tabs.content.pages",
+        "Each profile can have several pages.",
+        "Jedes Profil kann mehrere Seiten haben.",
+    ),
+    (
+        "tabs.content.settings",
+        "Device-specific settings live here.",
+        "Hier liegen gerätespezifische Einstellungen.",
+    ),
     ("badge.default", "Default", "Standard"),
     ("badge.secondary", "Secondary", "Sekundär"),
     ("badge.outline", "Outline", "Umriss"),
     ("badge.destructive", "Error", "Fehler"),
     ("tooltip.hover", "Hover me", "Zeig auf mich"),
-    ("tooltip.text", "Tooltips explain icon-only buttons.", "Tooltips erklären Buttons ohne Text."),
+    (
+        "tooltip.text",
+        "Tooltips explain icon-only buttons.",
+        "Tooltips erklären Buttons ohne Text.",
+    ),
     ("dialog.open", "Open dialog", "Dialog öffnen"),
     ("dialog.title", "Delete profile?", "Profil löschen?"),
-    ("dialog.description", "This removes the profile and all of its pages. This cannot be undone.", "Damit werden das Profil und alle Seiten entfernt. Das kann nicht rückgängig gemacht werden."),
+    (
+        "dialog.description",
+        "This removes the profile and all of its pages. This cannot be undone.",
+        "Damit werden das Profil und alle Seiten entfernt. Das kann nicht rückgängig gemacht werden.",
+    ),
     ("toast.show", "Show toast", "Toast anzeigen"),
-    ("toast.show_error", "Show error toast", "Fehler-Toast anzeigen"),
+    (
+        "toast.show_error",
+        "Show error toast",
+        "Fehler-Toast anzeigen",
+    ),
     ("toast.sample.title", "Profile saved", "Profil gespeichert"),
-    ("toast.sample.desc", "Your changes are stored automatically.", "Deine Änderungen werden automatisch gespeichert."),
-    ("toast.error.title", "Something went wrong", "Etwas ist schiefgelaufen"),
-    ("toast.error.desc", "The device did not respond.", "Das Gerät hat nicht geantwortet."),
+    (
+        "toast.sample.desc",
+        "Your changes are stored automatically.",
+        "Deine Änderungen werden automatisch gespeichert.",
+    ),
+    (
+        "toast.error.title",
+        "Something went wrong",
+        "Etwas ist schiefgelaufen",
+    ),
+    (
+        "toast.error.desc",
+        "The device did not respond.",
+        "Das Gerät hat nicht geantwortet.",
+    ),
     ("palette.open", "Command palette", "Befehlspalette"),
-    ("palette.placeholder", "Type a command or search…", "Befehl eingeben oder suchen…"),
+    (
+        "palette.placeholder",
+        "Type a command or search…",
+        "Befehl eingeben oder suchen…",
+    ),
     ("palette.empty", "No results found.", "Keine Ergebnisse."),
     ("palette.group.general", "General", "Allgemein"),
-    ("cmd.toggle_theme", "Toggle dark/light theme", "Dunkles/helles Design umschalten"),
-    ("cmd.toggle_gallery", "Toggle component gallery", "Komponenten-Galerie umschalten"),
+    (
+        "cmd.toggle_theme",
+        "Toggle dark/light theme",
+        "Dunkles/helles Design umschalten",
+    ),
+    (
+        "cmd.toggle_gallery",
+        "Toggle component gallery",
+        "Komponenten-Galerie umschalten",
+    ),
     ("cmd.language", "Switch language", "Sprache wechseln"),
     ("cmd.reset_device", "Reset device", "Gerät zurücksetzen"),
-    ("cmd.test_pattern", "Show test pattern on device", "Testmuster auf dem Gerät anzeigen"),
+    (
+        "cmd.test_pattern",
+        "Show test pattern on device",
+        "Testmuster auf dem Gerät anzeigen",
+    ),
     ("device.none", "No device", "Kein Gerät"),
     ("profile.default", "Default", "Standard"),
     ("profile.new", "New profile", "Neues Profil"),
@@ -170,16 +286,40 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("key.cut", "Cut", "Ausschneiden"),
     ("key.clear", "Clear key", "Taste leeren"),
     ("sidebar.title", "Actions", "Aktionen"),
-    ("sidebar.no_results", "No matching actions.", "Keine passenden Aktionen."),
-    ("sidebar.drag_hint", "Drag onto a key, or double-click to assign to the selected key.", "Auf eine Taste ziehen oder doppelklicken, um sie der gewählten Taste zuzuweisen."),
-    ("inspector.none", "No key selected", "Keine Taste ausgewählt"),
-    ("inspector.none.hint", "Click a key to edit it. Right-click for more options.", "Klicke auf eine Taste, um sie zu bearbeiten. Rechtsklick für weitere Optionen."),
+    (
+        "sidebar.no_results",
+        "No matching actions.",
+        "Keine passenden Aktionen.",
+    ),
+    (
+        "sidebar.drag_hint",
+        "Drag onto a key, or double-click to assign to the selected key.",
+        "Auf eine Taste ziehen oder doppelklicken, um sie der gewählten Taste zuzuweisen.",
+    ),
+    (
+        "inspector.none",
+        "No key selected",
+        "Keine Taste ausgewählt",
+    ),
+    (
+        "inspector.none.hint",
+        "Click a key to edit it. Right-click for more options.",
+        "Klicke auf eine Taste, um sie zu bearbeiten. Rechtsklick für weitere Optionen.",
+    ),
     ("inspector.empty", "Empty key", "Leere Taste"),
-    ("inspector.empty.hint", "Drag an action from the sidebar onto this key, or double-click one.", "Ziehe eine Aktion aus der Seitenleiste auf diese Taste oder doppelklicke eine."),
+    (
+        "inspector.empty.hint",
+        "Drag an action from the sidebar onto this key, or double-click one.",
+        "Ziehe eine Aktion aus der Seitenleiste auf diese Taste oder doppelklicke eine.",
+    ),
     ("inspector.row", "Row", "Reihe"),
     ("inspector.col", "Column", "Spalte"),
     ("inspector.title", "Title", "Titel"),
-    ("inspector.title.placeholder", "Shown on the key", "Wird auf der Taste angezeigt"),
+    (
+        "inspector.title.placeholder",
+        "Shown on the key",
+        "Wird auf der Taste angezeigt",
+    ),
     ("inspector.colors", "Colors", "Farben"),
     ("inspector.background", "Background", "Hintergrund"),
     ("inspector.foreground", "Foreground", "Vordergrund"),
@@ -194,11 +334,19 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("param.profile", "Profile", "Profil"),
     ("param.profile.placeholder", "Profile name", "Profilname"),
     ("param.path", "Program", "Programm"),
-    ("param.path.placeholder", "Path or command", "Pfad oder Befehl"),
+    (
+        "param.path.placeholder",
+        "Path or command",
+        "Pfad oder Befehl",
+    ),
     ("param.url", "URL", "URL"),
     ("param.hotkey", "Hotkey", "Tastenkürzel"),
     ("param.text", "Text", "Text"),
-    ("param.text.placeholder", "Text to type", "Einzugebender Text"),
+    (
+        "param.text.placeholder",
+        "Text to type",
+        "Einzugebender Text",
+    ),
     ("action.next_page", "Next page", "Nächste Seite"),
     ("action.prev_page", "Previous page", "Vorherige Seite"),
     ("action.goto_page", "Go to page", "Gehe zu Seite"),
@@ -221,6 +369,161 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("action.clock", "Clock", "Uhr"),
     ("action.cpu", "CPU usage", "CPU-Auslastung"),
     ("action.ram", "Memory usage", "Arbeitsspeicher"),
+    ("category.multi", "Multi actions", "Multi-Aktionen"),
+    ("category.soundboard", "Soundboard", "Soundboard"),
+    ("param.command", "Command", "Befehl"),
+    (
+        "param.command.placeholder",
+        "e.g. notepad.exe notes.txt",
+        "z. B. notepad.exe notizen.txt",
+    ),
+    ("param.sound", "Sound file", "Sounddatei"),
+    (
+        "param.sound.placeholder",
+        "WAV, MP3, OGG or FLAC",
+        "WAV, MP3, OGG oder FLAC",
+    ),
+    ("action.back", "Back", "Zurück"),
+    ("action.multi", "Multi action", "Multi-Aktion"),
+    ("action.toggle", "Toggle", "Umschalter"),
+    ("action.sound_play", "Play sound", "Sound abspielen"),
+    (
+        "action.sound_stop",
+        "Stop all sounds",
+        "Alle Sounds stoppen",
+    ),
+    ("file.profile", "Bismuth profile", "Bismuth-Profil"),
+    ("file.audio", "Audio file", "Audiodatei"),
+    ("profile.edit", "Edit profile", "Profil bearbeiten"),
+    ("profile.name", "Name", "Name"),
+    (
+        "profile.apps",
+        "Activate automatically for",
+        "Automatisch aktivieren für",
+    ),
+    (
+        "profile.apps.hint",
+        "Program file names, separated by commas. Leave empty for a manual profile.",
+        "Programmdateinamen, durch Kommas getrennt. Leer lassen für ein manuelles Profil.",
+    ),
+    ("profile.import", "Import profile…", "Profil importieren…"),
+    ("profile.export", "Export profile…", "Profil exportieren…"),
+    ("key.run", "Run", "Ausführen"),
+    (
+        "key.run.hint",
+        "Run this key as if it was pressed on the device",
+        "Taste ausführen, als wäre sie am Gerät gedrückt worden",
+    ),
+    ("folder.open", "Open folder", "Ordner öffnen"),
+    ("folder.back", "Back", "Zurück"),
+    ("button.browse", "Browse…", "Durchsuchen…"),
+    ("inspector.title_off", "Title (off)", "Titel (aus)"),
+    ("inspector.title_on", "Title (on)", "Titel (ein)"),
+    ("inspector.icon_off", "Icon (off)", "Symbol (aus)"),
+    ("inspector.icon_on", "Icon (on)", "Symbol (ein)"),
+    ("inspector.app_icon", "Use app icon", "App-Symbol verwenden"),
+    (
+        "inspector.app_icon.hint",
+        "Take the icon from the program file",
+        "Symbol aus der Programmdatei übernehmen",
+    ),
+    (
+        "inspector.image_set",
+        "Showing a picture instead of an icon.",
+        "Zeigt ein Bild statt eines Symbols.",
+    ),
+    ("inspector.image_remove", "Remove picture", "Bild entfernen"),
+    ("inspector.steps", "Steps", "Schritte"),
+    ("inspector.toggle_steps", "Actions", "Aktionen"),
+    ("inspector.toggle_on", "On", "Ein"),
+    ("inspector.toggle_off", "Off", "Aus"),
+    ("inspector.step_none", "Choose action…", "Aktion wählen…"),
+    ("inspector.delay_ms", "ms delay", "ms Pause"),
+    ("inspector.add_step", "Add step", "Schritt hinzufügen"),
+    ("tray.show", "Show Bismuth", "Bismuth anzeigen"),
+    ("tray.quit", "Quit", "Beenden"),
+    (
+        "toast.profile_missing",
+        "Profile not found",
+        "Profil nicht gefunden",
+    ),
+    (
+        "toast.profile_auto",
+        "Profile switched",
+        "Profil gewechselt",
+    ),
+    ("toast.imported", "Profile imported", "Profil importiert"),
+    (
+        "toast.import_failed",
+        "Import failed",
+        "Import fehlgeschlagen",
+    ),
+    ("toast.exported", "Profile exported", "Profil exportiert"),
+    (
+        "toast.export_failed",
+        "Export failed",
+        "Export fehlgeschlagen",
+    ),
+    (
+        "toast.action_failed",
+        "Action failed",
+        "Aktion fehlgeschlagen",
+    ),
+    (
+        "toast.no_app_icon",
+        "No icon found in this file",
+        "Kein Symbol in dieser Datei gefunden",
+    ),
+    ("cmd.settings", "Settings", "Einstellungen"),
+    ("settings.title", "Settings", "Einstellungen"),
+    (
+        "settings.description",
+        "Changes are saved automatically.",
+        "Änderungen werden automatisch gespeichert.",
+    ),
+    ("settings.appearance", "APPEARANCE", "DARSTELLUNG"),
+    ("settings.device", "DEVICE", "GERÄT"),
+    ("settings.behavior", "BEHAVIOR", "VERHALTEN"),
+    ("settings.theme", "Theme", "Design"),
+    ("settings.system", "System", "System"),
+    ("settings.dark", "Dark", "Dunkel"),
+    ("settings.light", "Light", "Hell"),
+    ("settings.language", "Language", "Sprache"),
+    ("settings.screensaver", "Screensaver", "Bildschirmschoner"),
+    (
+        "settings.screensaver.hint",
+        "Turn the keys off when idle",
+        "Tasten bei Inaktivität ausschalten",
+    ),
+    ("settings.never", "Never", "Nie"),
+    ("settings.minutes", "min", "Min."),
+    (
+        "settings.autostart",
+        "Start with the system",
+        "Mit dem System starten",
+    ),
+    (
+        "settings.autostart.hint",
+        "Starts minimized to the tray",
+        "Startet minimiert im Tray",
+    ),
+    ("settings.tray", "Close to tray", "In den Tray schließen"),
+    (
+        "settings.tray.hint",
+        "Keeps the deck working with the window closed",
+        "Das Deck funktioniert weiter, auch wenn das Fenster zu ist",
+    ),
+    (
+        "settings.auto_switch",
+        "Switch profiles automatically",
+        "Profile automatisch wechseln",
+    ),
+    (
+        "settings.auto_switch.hint",
+        "Follows the active window (Windows, X11)",
+        "Folgt dem aktiven Fenster (Windows, X11)",
+    ),
+    ("profile.more", "More profile actions", "Weitere Profilaktionen"),
 ];
 
 #[cfg(test)]
@@ -234,7 +537,11 @@ mod tests {
         let n = keys.len();
         keys.dedup();
         assert_eq!(n, keys.len(), "duplicate i18n keys");
-        assert!(STRINGS.iter().all(|(_, en, de)| !en.is_empty() && !de.is_empty()));
+        assert!(
+            STRINGS
+                .iter()
+                .all(|(_, en, de)| !en.is_empty() && !de.is_empty())
+        );
     }
 
     #[test]
@@ -245,7 +552,11 @@ mod tests {
         visit(&root, &mut |src| {
             for (i, _) in src.match_indices("tr(\"") {
                 // Skip e.g. `push_str("…")`: the call must be a bare `tr(`.
-                if src[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                if src[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                {
                     continue;
                 }
                 let part = &src[i + 4..];

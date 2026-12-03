@@ -1,26 +1,51 @@
-//! Action catalog. Phase 2 only describes actions (for the sidebar and inspector);
-//! execution follows in phase 3. Page navigation already works because it is pure UI state.
+//! Actions: the catalog shown in the sidebar, and what a key press does.
+//!
+//! Every action implements [`Action`]. A press yields [`Effect`]s: UI/device effects
+//! (pages, profiles, brightness) are applied by the app; OS effects ([`OsTask`]) run on
+//! the executor thread (`platform::Executor`) so the UI never blocks.
+
+pub mod hotkey;
+pub mod live;
 
 use crate::i18n::tr;
+use crate::profile::{KeyConfig, Step};
 use crate::theme::icons;
+
+pub const FOLDER: &str = "nav.folder";
+pub const BACK: &str = "nav.back";
+pub const MULTI: &str = "multi.sequence";
+pub const TOGGLE: &str = "multi.toggle";
+pub const OPEN_APP: &str = "sys.open_app";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
     Navigation,
     System,
     Media,
+    Multi,
+    Soundboard,
     Device,
     Live,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [Category::Navigation, Category::System, Category::Media, Category::Device, Category::Live];
+    pub const ALL: [Category; 7] = [
+        Category::Navigation,
+        Category::System,
+        Category::Media,
+        Category::Multi,
+        Category::Soundboard,
+        Category::Device,
+        Category::Live,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Category::Navigation => tr("category.navigation"),
             Category::System => tr("category.system"),
             Category::Media => tr("category.media"),
+            Category::Multi => tr("category.multi"),
+            Category::Soundboard => tr("category.soundboard"),
             Category::Device => tr("category.device"),
             Category::Live => tr("category.live"),
         }
@@ -31,6 +56,8 @@ impl Category {
             Category::Navigation => icons::LAYERS,
             Category::System => icons::MONITOR,
             Category::Media => icons::MUSIC,
+            Category::Multi => icons::LIST_ORDERED,
+            Category::Soundboard => icons::AUDIO_LINES,
             Category::Device => icons::GRID_3X3,
             Category::Live => icons::CLOCK,
         }
@@ -46,6 +73,8 @@ pub enum Param {
     Url,
     Hotkey,
     Text,
+    Command,
+    Sound,
 }
 
 impl Param {
@@ -57,6 +86,8 @@ impl Param {
             Param::Url => tr("param.url"),
             Param::Hotkey => tr("param.hotkey"),
             Param::Text => tr("param.text"),
+            Param::Command => tr("param.command"),
+            Param::Sound => tr("param.sound"),
         }
     }
     pub fn placeholder(self) -> &'static str {
@@ -67,7 +98,13 @@ impl Param {
             Param::Url => "https://",
             Param::Hotkey => "Ctrl+Shift+M",
             Param::Text => tr("param.text.placeholder"),
+            Param::Command => tr("param.command.placeholder"),
+            Param::Sound => tr("param.sound.placeholder"),
         }
+    }
+    /// Whether a file picker button makes sense next to the input.
+    pub fn is_file(self) -> bool {
+        matches!(self, Param::Path | Param::Sound)
     }
 }
 
@@ -84,35 +121,216 @@ impl ActionDef {
     pub fn name(&self) -> &'static str {
         tr(self.name_key)
     }
+    /// Can be a step of a multi action / toggle (no nesting, no folders).
+    pub fn is_step(&self) -> bool {
+        !matches!(self.id, FOLDER | BACK | MULTI | TOGGLE) && self.category != Category::Live
+    }
+    /// Shown in the sidebar (the back key is created automatically inside folders).
+    pub fn in_sidebar(&self) -> bool {
+        self.id != BACK
+    }
 }
 
-const fn def(id: &'static str, category: Category, name_key: &'static str, icon: &'static str, param: Option<Param>) -> ActionDef {
-    ActionDef { id, category, name_key, icon, param }
+const fn def(
+    id: &'static str,
+    category: Category,
+    name_key: &'static str,
+    icon: &'static str,
+    param: Option<Param>,
+) -> ActionDef {
+    ActionDef {
+        id,
+        category,
+        name_key,
+        icon,
+        param,
+    }
 }
 
 pub const CATALOG: &[ActionDef] = &[
-    def("nav.next_page", Category::Navigation, "action.next_page", icons::ARROW_RIGHT, None),
-    def("nav.prev_page", Category::Navigation, "action.prev_page", icons::ARROW_LEFT, None),
-    def("nav.goto_page", Category::Navigation, "action.goto_page", icons::LAYERS, Some(Param::Page)),
-    def("nav.folder", Category::Navigation, "action.folder", icons::FOLDER, None),
-    def("nav.profile", Category::Navigation, "action.switch_profile", icons::USER, Some(Param::Profile)),
-    def("sys.open_app", Category::System, "action.open_app", icons::APP_WINDOW, Some(Param::Path)),
-    def("sys.open_url", Category::System, "action.open_url", icons::GLOBE, Some(Param::Url)),
-    def("sys.hotkey", Category::System, "action.hotkey", icons::KEYBOARD, Some(Param::Hotkey)),
-    def("sys.text", Category::System, "action.text", icons::TYPE, Some(Param::Text)),
-    def("sys.command", Category::System, "action.command", icons::TERMINAL, Some(Param::Path)),
-    def("media.play_pause", Category::Media, "action.play_pause", icons::PLAY, None),
-    def("media.next", Category::Media, "action.next_track", icons::SKIP_FORWARD, None),
-    def("media.prev", Category::Media, "action.prev_track", icons::SKIP_BACK, None),
-    def("media.vol_up", Category::Media, "action.volume_up", icons::VOLUME_2, None),
-    def("media.vol_down", Category::Media, "action.volume_down", icons::VOLUME_1, None),
-    def("media.mute", Category::Media, "action.mute", icons::VOLUME_X, None),
-    def("media.mic_mute", Category::Media, "action.mic_mute", icons::MIC_OFF, None),
-    def("dev.brightness_up", Category::Device, "action.brightness_up", icons::SUN_MEDIUM, None),
-    def("dev.brightness_down", Category::Device, "action.brightness_down", icons::SUN_DIM, None),
-    def("live.clock", Category::Live, "action.clock", icons::CLOCK, None),
+    def(
+        "nav.next_page",
+        Category::Navigation,
+        "action.next_page",
+        icons::ARROW_RIGHT,
+        None,
+    ),
+    def(
+        "nav.prev_page",
+        Category::Navigation,
+        "action.prev_page",
+        icons::ARROW_LEFT,
+        None,
+    ),
+    def(
+        "nav.goto_page",
+        Category::Navigation,
+        "action.goto_page",
+        icons::LAYERS,
+        Some(Param::Page),
+    ),
+    def(
+        FOLDER,
+        Category::Navigation,
+        "action.folder",
+        icons::FOLDER,
+        None,
+    ),
+    def(
+        BACK,
+        Category::Navigation,
+        "action.back",
+        icons::ARROW_LEFT,
+        None,
+    ),
+    def(
+        "nav.profile",
+        Category::Navigation,
+        "action.switch_profile",
+        icons::USER,
+        Some(Param::Profile),
+    ),
+    def(
+        OPEN_APP,
+        Category::System,
+        "action.open_app",
+        icons::APP_WINDOW,
+        Some(Param::Path),
+    ),
+    def(
+        "sys.open_url",
+        Category::System,
+        "action.open_url",
+        icons::GLOBE,
+        Some(Param::Url),
+    ),
+    def(
+        "sys.hotkey",
+        Category::System,
+        "action.hotkey",
+        icons::KEYBOARD,
+        Some(Param::Hotkey),
+    ),
+    def(
+        "sys.text",
+        Category::System,
+        "action.text",
+        icons::TYPE,
+        Some(Param::Text),
+    ),
+    def(
+        "sys.command",
+        Category::System,
+        "action.command",
+        icons::TERMINAL,
+        Some(Param::Command),
+    ),
+    def(
+        "media.play_pause",
+        Category::Media,
+        "action.play_pause",
+        icons::PLAY,
+        None,
+    ),
+    def(
+        "media.next",
+        Category::Media,
+        "action.next_track",
+        icons::SKIP_FORWARD,
+        None,
+    ),
+    def(
+        "media.prev",
+        Category::Media,
+        "action.prev_track",
+        icons::SKIP_BACK,
+        None,
+    ),
+    def(
+        "media.vol_up",
+        Category::Media,
+        "action.volume_up",
+        icons::VOLUME_2,
+        None,
+    ),
+    def(
+        "media.vol_down",
+        Category::Media,
+        "action.volume_down",
+        icons::VOLUME_1,
+        None,
+    ),
+    def(
+        "media.mute",
+        Category::Media,
+        "action.mute",
+        icons::VOLUME_X,
+        None,
+    ),
+    def(
+        "media.mic_mute",
+        Category::Media,
+        "action.mic_mute",
+        icons::MIC_OFF,
+        None,
+    ),
+    def(
+        MULTI,
+        Category::Multi,
+        "action.multi",
+        icons::LIST_ORDERED,
+        None,
+    ),
+    def(
+        TOGGLE,
+        Category::Multi,
+        "action.toggle",
+        icons::TOGGLE_RIGHT,
+        None,
+    ),
+    def(
+        "sound.play",
+        Category::Soundboard,
+        "action.sound_play",
+        icons::AUDIO_LINES,
+        Some(Param::Sound),
+    ),
+    def(
+        "sound.stop",
+        Category::Soundboard,
+        "action.sound_stop",
+        icons::SQUARE,
+        None,
+    ),
+    def(
+        "dev.brightness_up",
+        Category::Device,
+        "action.brightness_up",
+        icons::SUN_MEDIUM,
+        None,
+    ),
+    def(
+        "dev.brightness_down",
+        Category::Device,
+        "action.brightness_down",
+        icons::SUN_DIM,
+        None,
+    ),
+    def(
+        "live.clock",
+        Category::Live,
+        "action.clock",
+        icons::CLOCK,
+        None,
+    ),
     def("live.cpu", Category::Live, "action.cpu", icons::CPU, None),
-    def("live.ram", Category::Live, "action.ram", icons::MEMORY_STICK, None),
+    def(
+        "live.ram",
+        Category::Live,
+        "action.ram",
+        icons::MEMORY_STICK,
+        None,
+    ),
 ];
 
 pub fn find(id: &str) -> Option<&'static ActionDef> {
@@ -120,7 +338,203 @@ pub fn find(id: &str) -> Option<&'static ActionDef> {
 }
 
 pub fn in_category(c: Category) -> impl Iterator<Item = &'static ActionDef> {
-    CATALOG.iter().filter(move |a| a.category == c)
+    CATALOG
+        .iter()
+        .filter(move |a| a.category == c && a.in_sidebar())
+}
+
+/// Media keys sent through the OS input layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKey {
+    PlayPause,
+    Next,
+    Prev,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    MicMute,
+}
+
+/// Work done outside the UI thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OsTask {
+    OpenApp(String),
+    OpenUrl(String),
+    Command(String),
+    Hotkey(String),
+    Text(String),
+    Media(MediaKey),
+    PlaySound(String),
+    StopSounds,
+}
+
+/// What a key press asks the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    NextPage,
+    PrevPage,
+    /// 0-based index among the normal pages.
+    GotoPage(usize),
+    OpenFolder(u32),
+    Back,
+    Profile(String),
+    Brightness(i8),
+    /// Flip the pressed toggle key's state.
+    Toggle,
+    /// OS tasks with a delay (ms) before each, run in order on the executor.
+    Os(Vec<(u32, OsTask)>),
+}
+
+/// What a press knows about its key.
+pub struct Press<'a> {
+    pub param: &'a str,
+    pub steps: &'a [Step],
+    pub state: bool,
+}
+
+impl<'a> Press<'a> {
+    pub fn of(k: &'a KeyConfig) -> Self {
+        Self {
+            param: &k.param,
+            steps: &k.steps,
+            state: k.state,
+        }
+    }
+}
+
+pub trait Action: Sync {
+    fn press(&self, p: &Press) -> Vec<Effect>;
+}
+
+struct Multi;
+struct Toggle;
+struct Live;
+
+fn os(task: OsTask) -> Vec<Effect> {
+    vec![Effect::Os(vec![(0, task)])]
+}
+
+/// Effects of a single action id (used directly and for steps).
+fn effects(id: &str, p: &Press) -> Vec<Effect> {
+    let param = p.param.trim().to_owned();
+    match id {
+        "nav.next_page" => vec![Effect::NextPage],
+        "nav.prev_page" => vec![Effect::PrevPage],
+        "nav.goto_page" => param
+            .parse::<usize>()
+            .map(|n| vec![Effect::GotoPage(n.saturating_sub(1))])
+            .unwrap_or_default(),
+        FOLDER => param
+            .parse()
+            .map(|id| vec![Effect::OpenFolder(id)])
+            .unwrap_or_default(),
+        BACK => vec![Effect::Back],
+        "nav.profile" if !param.is_empty() => vec![Effect::Profile(param)],
+        "dev.brightness_up" => vec![Effect::Brightness(10)],
+        "dev.brightness_down" => vec![Effect::Brightness(-10)],
+        _ => os_task(id, &param).map(os).unwrap_or_default(),
+    }
+}
+
+fn os_task(id: &str, param: &str) -> Option<OsTask> {
+    let need = |f: fn(String) -> OsTask| (!param.is_empty()).then(|| f(param.to_owned()));
+    match id {
+        OPEN_APP => need(OsTask::OpenApp),
+        "sys.open_url" => need(OsTask::OpenUrl),
+        "sys.command" => need(OsTask::Command),
+        "sys.hotkey" => need(OsTask::Hotkey),
+        "sys.text" => need(OsTask::Text),
+        "sound.play" => need(OsTask::PlaySound),
+        "sound.stop" => Some(OsTask::StopSounds),
+        "media.play_pause" => Some(OsTask::Media(MediaKey::PlayPause)),
+        "media.next" => Some(OsTask::Media(MediaKey::Next)),
+        "media.prev" => Some(OsTask::Media(MediaKey::Prev)),
+        "media.vol_up" => Some(OsTask::Media(MediaKey::VolumeUp)),
+        "media.vol_down" => Some(OsTask::Media(MediaKey::VolumeDown)),
+        "media.mute" => Some(OsTask::Media(MediaKey::Mute)),
+        "media.mic_mute" => Some(OsTask::Media(MediaKey::MicMute)),
+        _ => None,
+    }
+}
+
+/// Run steps in order. UI effects apply at once; OS tasks keep their delays and order.
+fn run_steps(steps: &[Step]) -> Vec<Effect> {
+    let mut out = Vec::new();
+    let mut seq = Vec::new();
+    let mut pending_delay = 0u32;
+    for s in steps {
+        let Some(def) = find(&s.action).filter(|d| d.is_step()) else {
+            continue;
+        };
+        pending_delay = pending_delay.saturating_add(s.delay_ms);
+        let press = Press {
+            param: &s.param,
+            steps: &[],
+            state: false,
+        };
+        for e in effects(def.id, &press) {
+            match e {
+                Effect::Os(tasks) => {
+                    for (d, t) in tasks {
+                        seq.push((pending_delay + d, t));
+                        pending_delay = 0;
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+    }
+    if !seq.is_empty() {
+        out.push(Effect::Os(seq));
+    }
+    out
+}
+
+impl Action for Multi {
+    fn press(&self, p: &Press) -> Vec<Effect> {
+        run_steps(p.steps)
+    }
+}
+
+impl Action for Toggle {
+    fn press(&self, p: &Press) -> Vec<Effect> {
+        // Off → on runs the first step, on → off the second.
+        let step = p.steps.get(usize::from(p.state));
+        let mut out = run_steps(step.map(std::slice::from_ref).unwrap_or_default());
+        out.push(Effect::Toggle);
+        out
+    }
+}
+
+impl Action for Live {
+    fn press(&self, _p: &Press) -> Vec<Effect> {
+        Vec::new()
+    }
+}
+
+struct ById(&'static str);
+
+impl Action for ById {
+    fn press(&self, p: &Press) -> Vec<Effect> {
+        effects(self.0, p)
+    }
+}
+
+/// What pressing a key with this action does.
+pub fn press(k: &KeyConfig) -> Vec<Effect> {
+    let p = Press::of(k);
+    let action: &dyn Action = match k.action.as_str() {
+        MULTI => &Multi,
+        TOGGLE => &Toggle,
+        id if id.starts_with("live.") => &Live,
+        _ => {
+            let Some(def) = find(&k.action) else {
+                return Vec::new();
+            };
+            return ById(def.id).press(&p);
+        }
+    };
+    action.press(&p)
 }
 
 #[cfg(test)]
@@ -141,7 +555,105 @@ mod tests {
     #[test]
     fn names_are_translated() {
         for a in CATALOG {
-            assert!(crate::i18n::STRINGS.iter().any(|(k, _, _)| *k == a.name_key), "{}", a.name_key);
+            assert!(
+                crate::i18n::STRINGS
+                    .iter()
+                    .any(|(k, _, _)| *k == a.name_key),
+                "{}",
+                a.name_key
+            );
         }
+    }
+
+    fn key(action: &str, param: &str) -> KeyConfig {
+        KeyConfig {
+            param: param.into(),
+            ..KeyConfig::for_action(action)
+        }
+    }
+
+    #[test]
+    fn simple_presses() {
+        assert_eq!(press(&key("nav.goto_page", "3")), vec![Effect::GotoPage(2)]);
+        assert_eq!(
+            press(&key("sys.open_url", " https://x.org ")),
+            vec![Effect::Os(vec![(
+                0,
+                OsTask::OpenUrl("https://x.org".into())
+            )])]
+        );
+        assert!(
+            press(&key("sys.hotkey", "")).is_empty(),
+            "empty param does nothing"
+        );
+        assert!(press(&key("live.clock", "")).is_empty());
+        assert!(press(&key("does.not.exist", "")).is_empty());
+    }
+
+    #[test]
+    fn multi_keeps_order_and_delays() {
+        let mut k = key(MULTI, "");
+        k.steps = vec![
+            Step {
+                action: "sys.hotkey".into(),
+                param: "Ctrl+C".into(),
+                delay_ms: 0,
+            },
+            Step {
+                action: "nav.next_page".into(),
+                param: String::new(),
+                delay_ms: 100,
+            },
+            Step {
+                action: "sys.text".into(),
+                param: "hi".into(),
+                delay_ms: 50,
+            },
+            Step {
+                action: MULTI.into(),
+                param: String::new(),
+                delay_ms: 0,
+            }, // no nesting
+        ];
+        assert_eq!(
+            press(&k),
+            vec![
+                Effect::NextPage,
+                Effect::Os(vec![
+                    (0, OsTask::Hotkey("Ctrl+C".into())),
+                    (150, OsTask::Text("hi".into()))
+                ])
+            ]
+        );
+    }
+
+    #[test]
+    fn toggle_alternates_steps() {
+        let mut k = key(TOGGLE, "");
+        k.steps = vec![
+            Step {
+                action: "media.mute".into(),
+                ..Default::default()
+            },
+            Step {
+                action: "media.play_pause".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            press(&k),
+            vec![
+                Effect::Os(vec![(0, OsTask::Media(MediaKey::Mute))]),
+                Effect::Toggle
+            ]
+        );
+        k.state = true;
+        assert_eq!(
+            press(&k),
+            vec![
+                Effect::Os(vec![(0, OsTask::Media(MediaKey::PlayPause))]),
+                Effect::Toggle
+            ]
+        );
     }
 }
