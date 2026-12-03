@@ -14,15 +14,15 @@ fn row(ui: &mut Ui, label: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_width(220.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            text(ui, label, 14.0, fonts::Weight::Medium, t.fg);
+            // The explanation lives in a tooltip, the row stays one line.
+            let r = text(ui, label, 14.0, fonts::Weight::Medium, t.fg);
             if !hint.is_empty() {
-                text(ui, hint, 12.0, fonts::Weight::Regular, t.muted_fg);
+                tooltip(r, hint);
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
     });
-    ui.add_space(12.0);
+    ui.add_space(8.0);
 }
 
 fn select<T: Copy + PartialEq>(

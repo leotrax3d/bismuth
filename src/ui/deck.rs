@@ -93,14 +93,17 @@ fn toolbar(
         ui.spacing_mut().item_spacing.x = 8.0;
         // Device selector (one entry per connected device; MK.2 only for now).
         let dev_label = match status {
-            DeviceStatus::Connected(info) => format!("{} · {}", info.model_name, info.serial),
+            DeviceStatus::Connected(info) => info.model_name.to_string(),
             DeviceStatus::Busy { model_name, .. } => {
                 format!("{model_name} · {}", tr("device.busy"))
             }
             _ => tr("device.none").to_owned(),
         };
         let mut dev = 0;
-        ui.add(Select::new("device-select", &mut dev, &[dev_label.as_str()]).width(240.0));
+        let r = ui.add(Select::new("device-select", &mut dev, &[dev_label.as_str()]).width(200.0));
+        if let DeviceStatus::Connected(info) = status {
+            tooltip(r, &format!("{} {}", tr("device.serial"), info.serial));
+        }
 
         let names: Vec<&str> = ed.profiles.iter().map(|p| p.name.as_str()).collect();
         let mut sel = ed.profile;
@@ -149,11 +152,17 @@ fn toolbar(
         );
         egui::Popup::menu(&more).show(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
+            if menu_item(ui, icons::COPY_PLUS, tr("profile.duplicate"), true) {
+                ed.duplicate_profile();
+            }
             if menu_item(ui, icons::FILE_INPUT, tr("profile.import"), true) {
                 import_profile(ui.ctx(), ed);
             }
             if menu_item(ui, icons::FILE_OUTPUT, tr("profile.export"), true) {
                 export_profile(ui.ctx(), ed);
+            }
+            if menu_item(ui, icons::DOWNLOAD, tr("import.title"), true) {
+                ed.elgato_request = true;
             }
             separator(ui);
             if menu_item(ui, icons::TRASH_2, tr("profile.delete"), ed.profiles.len() > 1) {
@@ -163,13 +172,14 @@ fn toolbar(
         });
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (label, variant) = match status {
-                DeviceStatus::Connected(_) => (tr("device.connected"), BadgeVariant::Success),
-                DeviceStatus::Busy { .. } => (tr("device.busy"), BadgeVariant::Destructive),
-                DeviceStatus::Error(_) => (tr("device.error"), BadgeVariant::Destructive),
-                DeviceStatus::Searching => (tr("device.disconnected"), BadgeVariant::Outline),
+            // Plain status text; color only when something is wrong.
+            let (label, color) = match status {
+                DeviceStatus::Connected(_) => (tr("device.connected"), t.muted_fg),
+                DeviceStatus::Busy { .. } => (tr("device.busy"), t.destructive),
+                DeviceStatus::Error(_) => (tr("device.error"), t.destructive),
+                DeviceStatus::Searching => (tr("device.disconnected"), t.muted_fg),
             };
-            ui.add(Badge::new(label).variant(variant));
+            text(ui, label, 13.0, fonts::Weight::Regular, color);
             if matches!(status, DeviceStatus::Connected(_)) {
                 // Brightness: compact button with a popover slider.
                 let sun = tooltip(
@@ -370,7 +380,12 @@ fn key_grid(
             ed.selected == Some(idx),
         );
         if sel > 0.0 || k > 0.0 {
-            theme::shimmer_stroke(ui, kr.expand(3.0), radius + 3.0, 2.0, sel.max(k), down);
+            ui.painter().rect_stroke(
+                kr.expand(3.0),
+                radius + 3.0,
+                Stroke::new(2.0, t.ring.gamma_multiply(sel.max(k))),
+                StrokeKind::Outside,
+            );
         }
         if resp.hovered() && !egui::DragAndDrop::has_any_payload(&ctx) {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -423,6 +438,9 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, idx: usize) {
             ed.set_key(idx, None);
         }
         separator(ui);
+        if menu_item(ui, icons::COPY_PLUS, tr("key.duplicate"), has) {
+            ed.duplicate_key(idx);
+        }
         if menu_item(ui, icons::TRASH_2, tr("key.clear"), has) {
             ed.set_key(idx, None);
         }
@@ -462,7 +480,7 @@ fn page_bar(ui: &mut Ui, ed: &mut Editor, layout: KeyLayout) {
             .map(|l| l.len() as f32 * 7.5 + 24.0)
             .sum::<f32>()
             + 8.0
-            + 2.0 * 44.0;
+            + 3.0 * 44.0;
         ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
         if ui.add(Tabs::new("pages", &mut tab, &refs)).changed() {
             ed.goto_tab(tab);
@@ -480,6 +498,14 @@ fn page_bar(ui: &mut Ui, ed: &mut Editor, layout: KeyLayout) {
             let p = ed.current_mut().add_page(layout.key_count());
             ed.set_page(p);
             ed.selected = None;
+        }
+        if tooltip(
+            ui.add(Button::icon_only(icons::COPY_PLUS).variant(ButtonVariant::Ghost).size(ButtonSize::Icon)),
+            tr("page.duplicate"),
+        )
+        .clicked()
+        {
+            ed.duplicate_page();
         }
         let can = tabs.len() > 1;
         if tooltip(
@@ -519,14 +545,6 @@ fn rename_dialog(ctx: &egui::Context, ed: &mut Editor) {
                 Input::new(&mut ed.apps_buf)
                     .placeholder("obs64.exe, discord.exe")
                     .id_salt("apps-input"),
-            );
-            let t = theme::current(ui.ctx());
-            text(
-                ui,
-                tr("profile.apps.hint"),
-                12.0,
-                fonts::Weight::Regular,
-                t.muted_fg,
             );
             ui.add_space(16.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

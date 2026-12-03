@@ -50,6 +50,8 @@ impl KeyImages {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileTarget {
     ImportProfile,
+    /// `.streamDeckProfile` / `.streamDeckProfilesBackup` from the Elgato app.
+    ElgatoArchive,
     ExportProfile(usize),
     /// Parameter of a key (profile, page id, key index) or of one of its steps.
     KeyParam {
@@ -137,6 +139,8 @@ pub struct Editor {
     pub files: FileDialogs,
     /// Key "pressed" from the UI (context menu → run), handled by the app like a device press.
     pub run_request: Option<usize>,
+    /// "Import from Elgato" was chosen in a menu (handled by the app).
+    pub elgato_request: bool,
     /// Pages to return to from folders.
     stack: Vec<usize>,
     /// Image hash currently on each device key.
@@ -165,6 +169,7 @@ impl Editor {
             live: LiveData::default(),
             files: FileDialogs::default(),
             run_request: None,
+            elgato_request: false,
             stack: Vec::new(),
             synced: Vec::new(),
         };
@@ -218,6 +223,34 @@ impl Editor {
             self.page = self.current().page_index(page_id).unwrap_or(0);
             self.stack.clear();
         }
+    }
+
+    /// Copy a key into the next free slot of the page (not folders). Returns the slot.
+    pub fn duplicate_key(&mut self, idx: usize) -> Option<usize> {
+        let k = self.key(idx).filter(|k| k.folder_id().is_none())?.fresh_copy();
+        let n = self.key_count();
+        let free = (idx + 1..n).chain(0..idx).find(|&i| self.key(i).is_none())?;
+        self.set_key(free, Some(k));
+        self.selected = Some(free);
+        Some(free)
+    }
+
+    pub fn duplicate_page(&mut self) {
+        let i = self.page;
+        if self.in_folder() {
+            return;
+        }
+        self.page = self.current_mut().duplicate_page(i);
+        self.selected = None;
+    }
+
+    pub fn duplicate_profile(&mut self) {
+        let mut p = self.current().clone();
+        p.id = crate::profile::new_id();
+        p.name = format!("{} {}", p.name, tr("profile.copy_suffix"));
+        p.apps.clear();
+        self.profiles.push(p);
+        self.set_profile(self.profiles.len() - 1);
     }
 
     pub fn selected_mut(&mut self) -> Option<&mut KeyConfig> {
@@ -303,7 +336,9 @@ impl Editor {
 
     pub fn visual(&self, idx: usize) -> KeyVisual {
         self.key(idx).map_or_else(KeyVisual::blank, |k| {
-            k.visual(self.live.value(&k.action).as_deref())
+            let now = chrono::Utc::now().timestamp_millis();
+            let v = k.runtime_value(now).or_else(|| self.live.value(&k.action));
+            k.visual(v.as_deref())
         })
     }
 
@@ -334,6 +369,21 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_page_copies_folders() {
+        let mut ed = Editor::new(Vec::new(), 15);
+        ed.set_key(4, Some(KeyConfig::for_action(actions::FOLDER)));
+        ed.set_key(5, Some(KeyConfig::for_action("media.mute")));
+        assert_eq!(ed.duplicate_key(5), Some(6));
+        assert_eq!(ed.duplicate_key(4), None, "folders are not duplicated");
+        ed.duplicate_page();
+        assert_eq!(ed.page, 1);
+        let a = ed.current().pages[0].keys[4].as_ref().unwrap().folder_id();
+        let b = ed.key(4).unwrap().folder_id();
+        assert_ne!(a, b, "copy got its own folder");
+        assert!(ed.current().page_index(b.unwrap()).is_some());
+    }
 
     #[test]
     fn folders_open_close_and_clean_up() {

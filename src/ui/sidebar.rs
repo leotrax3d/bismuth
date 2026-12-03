@@ -29,7 +29,7 @@ pub fn sidebar(ui: &mut Ui, ed: &mut Editor) {
                 }
                 any = true;
                 let open = !query.is_empty() || !ed.collapsed.contains(&cat);
-                if category_header(ui, cat, list.len(), open) && query.is_empty() {
+                if category_header(ui, cat, open) && query.is_empty() {
                     if open {
                         ed.collapsed.insert(cat);
                     } else {
@@ -58,16 +58,14 @@ pub fn sidebar(ui: &mut Ui, ed: &mut Editor) {
     });
 }
 
-fn category_header(ui: &mut Ui, cat: Category, count: usize, open: bool) -> bool {
+fn category_header(ui: &mut Ui, cat: Category, open: bool) -> bool {
     let t = theme::current(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
     let h = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered());
     ui.painter().rect_filled(r, theme::RADIUS, theme::lerp(egui::Color32::TRANSPARENT, t.accent, h));
     let chevron = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
     paint_icon(ui, Rect::from_center_size(egui::pos2(r.left() + 14.0, r.center().y), Vec2::splat(14.0)), chevron, 14.0, t.muted_fg);
-    paint_icon(ui, Rect::from_center_size(egui::pos2(r.left() + 34.0, r.center().y), Vec2::splat(16.0)), cat.icon(), 16.0, t.fg);
-    ui.painter().text(egui::pos2(r.left() + 50.0, r.center().y), egui::Align2::LEFT_CENTER, cat.name(), fonts::font(14.0, fonts::Weight::Medium), t.fg);
-    ui.painter().text(egui::pos2(r.right() - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, count.to_string(), fonts::font(12.0, fonts::Weight::Regular), t.muted_fg);
+    ui.painter().text(egui::pos2(r.left() + 28.0, r.center().y), egui::Align2::LEFT_CENTER, cat.name(), fonts::font(13.0, fonts::Weight::Medium), t.muted_fg);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -81,10 +79,9 @@ fn action_row(ui: &mut Ui, ed: &mut Editor, a: &'static actions::ActionDef, opac
     let h = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered());
     let p = ui.painter();
     p.rect_filled(r, theme::RADIUS, theme::lerp(egui::Color32::TRANSPARENT, t.accent, h).gamma_multiply(opacity));
-    let ib = Rect::from_min_size(egui::pos2(r.left() + 20.0, r.center().y - 14.0), Vec2::splat(28.0));
-    p.rect(ib, 6.0, t.muted, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-    paint_icon(ui, Rect::from_center_size(ib.center(), Vec2::splat(16.0)), a.icon, 16.0, t.fg.gamma_multiply(opacity));
-    p.text(egui::pos2(ib.right() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, a.name(), fonts::font(14.0, fonts::Weight::Regular), t.fg.gamma_multiply(opacity));
+    let ib = Rect::from_center_size(egui::pos2(r.left() + 30.0, r.center().y), Vec2::splat(16.0));
+    paint_icon(ui, ib, a.icon, 16.0, t.muted_fg.gamma_multiply(opacity));
+    p.text(egui::pos2(ib.right() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, a.name(), fonts::font(14.0, fonts::Weight::Regular), t.fg.gamma_multiply(opacity));
     if h > 0.0 {
         paint_icon(ui, Rect::from_center_size(egui::pos2(r.right() - 14.0, r.center().y), Vec2::splat(14.0)), icons::GRIP_VERTICAL, 14.0, t.muted_fg.gamma_multiply(h));
     }

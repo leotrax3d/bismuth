@@ -1,6 +1,18 @@
 //! Lucide icon codepoints (https://lucide.dev, ISC license).
 // Generated from lucide-static codepoints.json.
 
+pub const CALENDAR: &str = "\u{e063}";
+pub const TIMER: &str = "\u{e1e0}";
+pub const HASH: &str = "\u{e0ef}";
+pub const WEBHOOK: &str = "\u{e374}";
+pub const MONITOR_OFF: &str = "\u{e1dc}";
+pub const SQUARE_STOP: &str = "\u{e685}";
+pub const COPY_PLUS: &str = "\u{e3fd}";
+pub const ROTATE_CCW: &str = "\u{e148}";
+pub const HOURGLASS: &str = "\u{e296}";
+pub const SCAN: &str = "\u{e257}";
+pub const HAND: &str = "\u{e1d7}";
+pub const ZAP: &str = "\u{e1b4}";
 pub const X: &str = "\u{e1b2}";
 pub const MINUS: &str = "\u{e11c}";
 pub const SQUARE: &str = "\u{e167}";
@@ -126,6 +138,18 @@ pub const ALL: &[(&str, &str)] = &[
     ("power", POWER),
     ("sparkles", SPARKLES),
     ("eye", EYE),
+    ("calendar", CALENDAR),
+    ("timer", TIMER),
+    ("hash", HASH),
+    ("webhook", WEBHOOK),
+    ("monitor-off", MONITOR_OFF),
+    ("square-stop", SQUARE_STOP),
+    ("copy-plus", COPY_PLUS),
+    ("rotate-ccw", ROTATE_CCW),
+    ("hourglass", HOURGLASS),
+    ("scan", SCAN),
+    ("hand", HAND),
+    ("zap", ZAP),
     ("lock", LOCK),
     ("mouse-pointer-click", MOUSE_POINTER_CLICK),
     ("grid-3x3", GRID_3X3),

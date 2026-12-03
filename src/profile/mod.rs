@@ -27,6 +27,8 @@ pub struct KeyConfig {
     pub icon: String,
     /// PNG shown instead of the glyph (e.g. extracted from an .exe).
     pub image: String,
+    /// The picture is full-key artwork (imported from Elgato) rather than an icon.
+    pub image_fill: bool,
     pub background: [u8; 3],
     pub foreground: [u8; 3],
     pub param: String,
@@ -37,6 +39,14 @@ pub struct KeyConfig {
     pub alt_title: String,
     /// Toggle: current state.
     pub state: bool,
+    /// Runs when the key is held (long press) instead of the normal action.
+    pub hold: Option<Step>,
+    /// Counter value.
+    pub count: i64,
+    /// Stopwatch / countdown: milliseconds counted while stopped.
+    pub timer_ms: u64,
+    /// Stopwatch / countdown: running since (unix ms).
+    pub timer_since: Option<i64>,
 }
 
 impl Default for KeyConfig {
@@ -46,6 +56,7 @@ impl Default for KeyConfig {
             title: String::new(),
             icon: String::new(),
             image: String::new(),
+            image_fill: false,
             background: [24, 24, 27],
             foreground: [250, 250, 250],
             param: String::new(),
@@ -53,6 +64,10 @@ impl Default for KeyConfig {
             alt_icon: String::new(),
             alt_title: String::new(),
             state: false,
+            hold: None,
+            count: 0,
+            timer_ms: 0,
+            timer_since: None,
         }
     }
 }
@@ -70,6 +85,46 @@ impl KeyConfig {
             k.alt_icon = k.icon.clone();
         }
         k
+    }
+
+    /// Elapsed timer milliseconds at `now` (unix ms).
+    pub fn timer_elapsed(&self, now: i64) -> u64 {
+        self.timer_ms + self.timer_since.map_or(0, |t| (now - t).max(0) as u64)
+    }
+
+    /// Start or stop the timer.
+    pub fn timer_toggle(&mut self, now: i64) {
+        match self.timer_since.take() {
+            Some(t) => self.timer_ms += (now - t).max(0) as u64,
+            None => self.timer_since = Some(now),
+        }
+    }
+
+    /// Clears runtime values (counter, timer, toggle state).
+    pub fn reset_runtime(&mut self) {
+        self.count = 0;
+        self.timer_ms = 0;
+        self.timer_since = None;
+    }
+
+    /// Text of counters and timers at `now` (unix ms); `None` for other actions.
+    pub fn runtime_value(&self, now: i64) -> Option<String> {
+        let clock = |secs: u64| {
+            if secs >= 3600 {
+                format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+            } else {
+                format!("{}:{:02}", secs / 60, secs % 60)
+            }
+        };
+        match self.action.as_str() {
+            actions::COUNTER => Some(self.count.to_string()),
+            actions::STOPWATCH => Some(clock(self.timer_elapsed(now) / 1000)),
+            actions::COUNTDOWN => {
+                let total = actions::parse_duration(&self.param).unwrap_or(300) * 1000;
+                Some(clock(total.saturating_sub(self.timer_elapsed(now)).div_ceil(1000)))
+            }
+            _ => None,
+        }
     }
 
     /// How the key looks right now. `live` replaces the title for live keys (clock, CPU…).
@@ -94,6 +149,7 @@ impl KeyConfig {
                 String::new()
             },
             image: self.image.clone(),
+            fill: self.image_fill && !self.image.is_empty(),
             title,
         }
     }
@@ -217,6 +273,33 @@ impl Profile {
         self.pages.len() - 1
     }
 
+    /// Copy a page (folders inside it are copied too). Returns the new page's index.
+    pub fn duplicate_page(&mut self, i: usize) -> usize {
+        let mut page = self.pages[i].clone();
+        page.id = self.next_page_id();
+        self.pages.push(page.clone());
+        let new = self.pages.len() - 1;
+        for (k, slot) in page.keys.iter().enumerate() {
+            if let Some(fid) = slot.as_ref().and_then(KeyConfig::folder_id)
+                && let Some(fi) = self.page_index(fid)
+            {
+                let copy = self.duplicate_page(fi);
+                let id = self.pages[copy].id;
+                if let Some(Some(key)) = self.pages[new].keys.get_mut(k) {
+                    key.param = id.to_string();
+                }
+            }
+        }
+        // Keep a copied tab next to its original.
+        if !self.pages[new].folder {
+            let p = self.pages.remove(new);
+            let at = (i + 1).min(self.pages.len());
+            self.pages.insert(at, p);
+            return at;
+        }
+        new
+    }
+
     /// Create a folder page; its first key is a "back" key. Returns the page id.
     pub fn add_folder(&mut self, key_count: usize, name: &str) -> u32 {
         let id = self.next_page_id();
@@ -268,6 +351,14 @@ impl Profile {
 
 impl KeyConfig {
     /// Page id a folder key opens.
+    /// A copy without counters, timers or toggle state.
+    pub fn fresh_copy(&self) -> Self {
+        let mut k = self.clone();
+        k.reset_runtime();
+        k.state = false;
+        k
+    }
+
     pub fn folder_id(&self) -> Option<u32> {
         (self.action == actions::FOLDER)
             .then(|| self.param.trim().parse().ok())

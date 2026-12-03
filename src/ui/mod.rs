@@ -4,6 +4,9 @@ pub mod components;
 pub mod deck;
 pub mod editor;
 pub mod gallery;
+pub mod history;
+pub mod import_ui;
+pub mod installer;
 pub mod inspector;
 pub mod settings;
 pub mod sidebar;
@@ -44,6 +47,8 @@ pub struct BismuthApp {
     device: DeviceHandle,
     status: DeviceStatus,
     pressed: Vec<bool>,
+    /// Keys with a hold action wait for release (short press) or the hold threshold.
+    down_at: Vec<Option<Instant>>,
     /// Slider value (mirrors `settings.brightness`).
     brightness: f32,
     show_gallery: bool,
@@ -67,6 +72,9 @@ pub struct BismuthApp {
     screen_off: bool,
     /// Whether the theme in use is dark (to notice the title bar toggle).
     applied_dark: bool,
+    history: history::History,
+    shortcuts_open: bool,
+    import_ui: import_ui::ImportUi,
 }
 
 impl BismuthApp {
@@ -88,6 +96,7 @@ impl BismuthApp {
         if let Some(i) = editor.profile_by_id(&settings.last_profile) {
             editor.set_profile(i);
         }
+        let history = history::History::new(&editor.profiles, editor.profile, editor.page);
         let tray = match Tray::new(tr("tray.show"), tr("tray.quit"), wake(&ctx)) {
             Ok(t) => Some(t),
             Err(e) => {
@@ -102,6 +111,7 @@ impl BismuthApp {
             device,
             status: DeviceStatus::Searching,
             pressed: Vec::new(),
+            down_at: Vec::new(),
             brightness: settings.brightness as f32,
             show_gallery: false,
             gallery: gallery::GalleryState::default(),
@@ -122,6 +132,9 @@ impl BismuthApp {
             last_activity: Instant::now(),
             screen_off: false,
             applied_dark,
+            history,
+            import_ui: import_ui::ImportUi::default(),
+            shortcuts_open: false,
         }
     }
 
@@ -146,6 +159,7 @@ impl BismuthApp {
                         format!("{} · {}", info.model_name, info.serial),
                     );
                     self.pressed = vec![false; info.layout.key_count()];
+                    self.down_at = vec![None; info.layout.key_count()];
                     self.editor.fit(info.layout);
                     self.editor.resync();
                     self.screen_off = false;
@@ -169,6 +183,10 @@ impl BismuthApp {
                     if self.screen_off {
                         // The first press only wakes the deck.
                         self.wake_screen();
+                    } else if self.editor.key(k as usize).and_then(actions::hold).is_some() {
+                        if let Some(d) = self.down_at.get_mut(k as usize) {
+                            *d = Some(Instant::now());
+                        }
                     } else {
                         self.press(ctx, k as usize);
                     }
@@ -176,6 +194,10 @@ impl BismuthApp {
                 DeviceEvent::KeyUp(k) => {
                     if let Some(p) = self.pressed.get_mut(k as usize) {
                         *p = false;
+                    }
+                    // Released before the hold threshold: a normal press.
+                    if self.down_at.get_mut(k as usize).and_then(Option::take).is_some() {
+                        self.press(ctx, k as usize);
                     }
                 }
                 DeviceEvent::Error(msg) => {
@@ -198,9 +220,51 @@ impl BismuthApp {
         let Some(cfg) = self.editor.key(k).cloned() else {
             return;
         };
+        self.apply(ctx, k, actions::press(&cfg));
+    }
+
+    /// Run hold actions of keys held past the threshold.
+    fn check_holds(&mut self, ctx: &egui::Context) {
+        let hold = Duration::from_millis(actions::HOLD_MS);
+        for k in 0..self.down_at.len() {
+            match self.down_at[k] {
+                Some(t) if t.elapsed() >= hold => {
+                    self.down_at[k] = None;
+                    if let Some(effects) = self.editor.key(k).and_then(actions::hold) {
+                        self.apply(ctx, k, effects);
+                    }
+                }
+                Some(t) => ctx.request_repaint_after(hold.saturating_sub(t.elapsed())),
+                None => {}
+            }
+        }
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, k: usize, effects: Vec<Effect>) {
         let (profile, page) = (self.editor.profile, self.editor.page);
-        for effect in actions::press(&cfg) {
+        let now = chrono::Utc::now().timestamp_millis();
+        for effect in effects {
             match effect {
+                Effect::FirstPage => self.editor.goto_tab(0),
+                Effect::NextProfile => {
+                    let n = self.editor.profiles.len().max(1);
+                    self.auto_base = None;
+                    self.editor.set_profile((self.editor.profile + 1) % n);
+                }
+                Effect::SetBrightness(b) => self.set_brightness(b),
+                Effect::ScreenOff => {
+                    self.screen_off = true;
+                    self.device.send(DeviceCommand::SetBrightness(0));
+                }
+                Effect::Tick | Effect::Reset => {
+                    if let Some(Some(key)) = self.editor.profiles.get_mut(profile).and_then(|p| p.key_mut(page, k)) {
+                        match (&effect, key.action.as_str()) {
+                            (Effect::Reset, _) => key.reset_runtime(),
+                            (_, actions::COUNTER) => key.count += 1,
+                            _ => key.timer_toggle(now),
+                        }
+                    }
+                }
                 Effect::NextPage => self.editor.step_tab(1),
                 Effect::PrevPage => self.editor.step_tab(-1),
                 Effect::GotoPage(n) => self.editor.goto_tab(n),
@@ -361,6 +425,10 @@ impl BismuthApp {
                         Err(e) => toast(ctx, ToastKind::Error, tr("toast.import_failed"), e),
                     }
                 }
+                FileTarget::ElgatoArchive => match crate::import::unpack(&path) {
+                    Ok(dir) => self.import_ui.offer(crate::import::scan(&dir)),
+                    Err(e) => toast(ctx, ToastKind::Error, tr("toast.import_failed"), e),
+                },
                 FileTarget::ExportProfile(i) => {
                     let Some(p) = self.editor.profiles.get(i) else {
                         continue;
@@ -433,6 +501,109 @@ impl BismuthApp {
         }
     }
 
+    fn undo(&mut self, redo: bool) {
+        let r = if redo { self.history.redo() } else { self.history.undo() };
+        if let Some((profiles, profile, page)) = r {
+            self.editor.profiles = profiles;
+            self.editor.set_profile(profile);
+            self.editor.set_page(page);
+        }
+    }
+
+    /// Keyboard control of the deck view (only while no text field has focus).
+    fn keyboard(&mut self, ctx: &egui::Context, layout: KeyLayout) {
+        if self.palette.open || ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
+        let pressed = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
+        if cmd && pressed(egui::Key::Z) {
+            self.undo(shift);
+        }
+        if cmd && pressed(egui::Key::Y) {
+            self.undo(true);
+        }
+        // Ctrl+1…9: page tabs.
+        const NUMS: [egui::Key; 9] = [
+            egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5,
+            egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9,
+        ];
+        if cmd && let Some(n) = NUMS.iter().position(|k| pressed(*k)) {
+            self.editor.goto_tab(n);
+        }
+        let ed = &mut self.editor;
+        let n = layout.key_count();
+        let cols = layout.cols as usize;
+        let mv = |d: isize| -> Option<usize> {
+            let cur = ed.selected.map_or(-1, |s| s as isize);
+            if cur < 0 {
+                return Some(0);
+            }
+            let next = cur + d;
+            (0..n as isize).contains(&next).then_some(next as usize)
+        };
+        let mut target = None;
+        if !cmd {
+            if pressed(egui::Key::ArrowRight) {
+                target = mv(1);
+            } else if pressed(egui::Key::ArrowLeft) {
+                target = mv(-1);
+            } else if pressed(egui::Key::ArrowDown) {
+                target = mv(cols as isize);
+            } else if pressed(egui::Key::ArrowUp) {
+                target = mv(-(cols as isize));
+            }
+        }
+        if let Some(t) = target {
+            ed.selected = Some(t);
+        }
+        if pressed(egui::Key::Escape) {
+            ed.selected = None;
+        }
+        if pressed(egui::Key::PageDown) {
+            ed.step_tab(1);
+        }
+        if pressed(egui::Key::PageUp) {
+            ed.step_tab(-1);
+        }
+        if pressed(egui::Key::Backspace) && ed.in_folder() {
+            ed.back();
+        }
+        if let Some(k) = ed.selected {
+            if pressed(egui::Key::Enter) {
+                match ed.key(k).and_then(crate::profile::KeyConfig::folder_id) {
+                    Some(id) => ed.open_folder(id),
+                    None => ed.run_request = Some(k),
+                }
+            }
+            if pressed(egui::Key::Delete) {
+                ed.set_key(k, None);
+            }
+            if cmd && pressed(egui::Key::D) {
+                ed.duplicate_key(k);
+            }
+            // Ctrl+C/X/V arrive as clipboard events, not key presses.
+            let events = ctx.input(|i| i.events.clone());
+            for e in events {
+                match e {
+                    egui::Event::Copy => ed.clipboard = ed.key(k).cloned(),
+                    egui::Event::Cut => {
+                        ed.clipboard = ed.key(k).cloned();
+                        ed.set_key(k, None);
+                    }
+                    egui::Event::Paste(_) if ed.clipboard.is_some() => {
+                        let c = ed.clipboard.clone();
+                        ed.set_key(k, c);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !cmd && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"))) {
+            self.shortcuts_open = true;
+        }
+    }
+
     fn commands(&self) -> Vec<CommandItem> {
         vec![
             CommandItem {
@@ -465,6 +636,20 @@ impl BismuthApp {
                 icon: icons::FILE_OUTPUT,
                 shortcut: None,
             },
+            CommandItem { id: "undo", label: tr("cmd.undo").into(), icon: icons::ARROW_LEFT, shortcut: Some("Ctrl+Z") },
+            CommandItem { id: "redo", label: tr("cmd.redo").into(), icon: icons::ARROW_RIGHT, shortcut: Some("Ctrl+Y") },
+            CommandItem { id: "new_profile", label: tr("profile.new").into(), icon: icons::PLUS, shortcut: None },
+            CommandItem { id: "edit_profile", label: tr("profile.edit").into(), icon: icons::PENCIL, shortcut: None },
+            CommandItem { id: "add_page", label: tr("page.add").into(), icon: icons::LAYERS, shortcut: None },
+            CommandItem { id: "dup_key", label: tr("key.duplicate").into(), icon: icons::COPY_PLUS, shortcut: Some("Ctrl+D") },
+            CommandItem { id: "dup_page", label: tr("page.duplicate").into(), icon: icons::COPY_PLUS, shortcut: None },
+            CommandItem { id: "dup_profile", label: tr("profile.duplicate").into(), icon: icons::COPY_PLUS, shortcut: None },
+            CommandItem { id: "screen_off", label: tr("action.screen_off").into(), icon: icons::MONITOR_OFF, shortcut: None },
+            CommandItem { id: "next_page", label: tr("action.next_page").into(), icon: icons::CHEVRON_RIGHT, shortcut: Some("Bild ↓") },
+            CommandItem { id: "prev_page", label: tr("action.prev_page").into(), icon: icons::CHEVRON_LEFT, shortcut: Some("Bild ↑") },
+            CommandItem { id: "elgato", label: tr("import.title").into(), icon: icons::DOWNLOAD, shortcut: None },
+            CommandItem { id: "elgato_file", label: tr("import.file").into(), icon: icons::FILE_INPUT, shortcut: None },
+            CommandItem { id: "shortcuts", label: tr("cmd.shortcuts").into(), icon: icons::KEYBOARD, shortcut: Some("?") },
             CommandItem {
                 id: "gallery",
                 label: tr("cmd.toggle_gallery").into(),
@@ -502,6 +687,44 @@ impl BismuthApp {
             "import" => deck::import_profile(ctx, &self.editor),
             "export" => deck::export_profile(ctx, &self.editor),
             "reset" => self.device.send(DeviceCommand::Reset),
+            "undo" => self.undo(false),
+            "redo" => self.undo(true),
+            "new_profile" => {
+                let n = self.editor.key_count();
+                let name = format!("{} {}", tr("profile.default"), self.editor.profiles.len() + 1);
+                self.editor.profiles.push(crate::profile::Profile::new(name, n));
+                self.editor.set_profile(self.editor.profiles.len() - 1);
+            }
+            "edit_profile" => {
+                self.editor.rename_buf = self.editor.current().name.clone();
+                self.editor.apps_buf = self.editor.current().apps.join(", ");
+                self.editor.rename_open = true;
+            }
+            "add_page" => {
+                let n = self.editor.key_count();
+                let p = self.editor.current_mut().add_page(n);
+                self.editor.set_page(p);
+            }
+            "dup_key" => {
+                if let Some(k) = self.editor.selected {
+                    self.editor.duplicate_key(k);
+                }
+            }
+            "dup_page" => self.editor.duplicate_page(),
+            "dup_profile" => self.editor.duplicate_profile(),
+            "screen_off" => {
+                self.screen_off = true;
+                self.device.send(DeviceCommand::SetBrightness(0));
+            }
+            "next_page" => self.editor.step_tab(1),
+            "prev_page" => self.editor.step_tab(-1),
+            "elgato" => self.import_ui.offer_installed(),
+            "elgato_file" => self.editor.files.open(
+                ctx,
+                FileTarget::ElgatoArchive,
+                Some((tr("import.file_filter"), &["streamDeckProfile", "streamDeckProfilesBackup"])),
+            ),
+            "shortcuts" => self.shortcuts_open = true,
             "test_pattern" => {
                 if let DeviceStatus::Connected(info) = &self.status {
                     let n = info.layout.key_count();
@@ -519,6 +742,34 @@ impl BismuthApp {
             _ => {}
         }
     }
+}
+
+/// Overview of the keyboard shortcuts (`?`).
+fn shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
+    const ROWS: &[(&str, &str)] = &[
+        ("Ctrl+K", "cmd.palette"),
+        ("Ctrl+Z / Ctrl+Y", "cmd.undo_redo"),
+        ("← → ↑ ↓", "shortcut.select"),
+        ("Enter", "shortcut.run"),
+        ("Entf / Delete", "key.clear"),
+        ("Ctrl+C / X / V", "shortcut.clipboard"),
+        ("Ctrl+D", "key.duplicate"),
+        ("Ctrl+1 … 9", "shortcut.goto_page"),
+        ("Bild ↑ / Bild ↓", "shortcut.pages"),
+        ("Backspace", "folder.back"),
+        ("Esc", "shortcut.deselect"),
+        ("Ctrl+,", "cmd.settings"),
+        ("F12", "cmd.toggle_gallery"),
+    ];
+    components::Dialog::new("shortcuts", tr("cmd.shortcuts")).width(440.0).show(ctx, open, |ui, _| {
+        egui::Grid::new("shortcut-grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+            for (keys, label) in ROWS {
+                ui.add(components::Badge::new(keys).variant(components::BadgeVariant::Outline));
+                ui.label(tr(label));
+                ui.end_row();
+            }
+        });
+    });
 }
 
 fn apply_language(pref: LangPref) {
@@ -545,6 +796,7 @@ impl eframe::App for BismuthApp {
     /// so the deck keeps working without a visible window.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_device_events(ctx);
+        self.check_holds(ctx);
         for e in self.executor.errors() {
             toast(ctx, ToastKind::Error, tr("toast.action_failed"), e.0);
         }
@@ -630,13 +882,7 @@ impl eframe::App for BismuthApp {
                 self.auto_base = None;
             }
             deck::drag_ghost(&ctx, &mut self.editor, layout);
-            // Delete clears the selected key (unless a text field has focus).
-            if ctx.memory(|m| m.focused().is_none())
-                && ctx.input(|i| i.key_pressed(egui::Key::Delete))
-                && let Some(k) = self.editor.selected
-            {
-                self.editor.set_key(k, None);
-            }
+            self.keyboard(&ctx, layout);
         }
         if open_palette {
             self.palette.toggle();
@@ -654,6 +900,12 @@ impl eframe::App for BismuthApp {
             apply_language(self.settings.language);
         }
 
+        if std::mem::take(&mut self.editor.elgato_request) {
+            self.import_ui.offer_installed();
+        }
+        self.import_ui.show(&ctx, &mut self.editor, layout);
+        shortcuts_dialog(&ctx, &mut self.shortcuts_open);
+
         let items = self.commands();
         if let Some(id) = self.palette.show(&ctx, &items) {
             self.run_command(&ctx, id);
@@ -668,6 +920,7 @@ impl eframe::App for BismuthApp {
                 ThemePref::Light
             };
         }
+        self.history.track(&self.editor.profiles, self.editor.profile, self.editor.page);
         components::toast::show(&ctx);
         titlebar::resize_handles(&ctx);
     }

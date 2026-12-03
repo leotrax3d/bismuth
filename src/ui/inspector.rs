@@ -51,6 +51,18 @@ const ICON_CHOICES: &[&str] = &[
     icons::REPEAT,
     icons::EYE,
     icons::SQUARE,
+    icons::CALENDAR,
+    icons::TIMER,
+    icons::HOURGLASS,
+    icons::HASH,
+    icons::WEBHOOK,
+    icons::ZAP,
+    icons::HAND,
+    icons::SCAN,
+    icons::MONITOR_OFF,
+    icons::USB,
+    icons::PALETTE,
+    icons::PENCIL,
 ];
 
 /// Things the inspector asks for that need the whole editor (done after the key borrow ends).
@@ -61,6 +73,7 @@ struct Requests {
     open_folder: Option<u32>,
     run: bool,
     clear: bool,
+    duplicate: bool,
 }
 
 pub fn inspector(ui: &mut Ui, ed: &mut Editor, layout: KeyLayout) {
@@ -71,21 +84,11 @@ pub fn inspector(ui: &mut Ui, ed: &mut Editor, layout: KeyLayout) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let Some(idx) = ed.selected else {
-                empty(
-                    ui,
-                    icons::MOUSE_POINTER_CLICK,
-                    tr("inspector.none"),
-                    tr("inspector.none.hint"),
-                );
+                empty(ui, tr("inspector.none"));
                 return;
             };
             let Some(cfg) = ed.key(idx).cloned() else {
-                empty(
-                    ui,
-                    icons::SQUARE_DASHED,
-                    tr("inspector.empty"),
-                    tr("inspector.empty.hint"),
-                );
+                empty(ui, tr("inspector.empty"));
                 return;
             };
             let def = actions::find(&cfg.action);
@@ -124,41 +127,18 @@ pub fn inspector(ui: &mut Ui, ed: &mut Editor, layout: KeyLayout) {
                                     fonts::Weight::SemiBold,
                                     t.fg,
                                 );
-                                if let Some(d) = def {
-                                    ui.add(
-                                        Badge::new(d.category.name())
-                                            .variant(BadgeVariant::Secondary),
-                                    );
-                                }
-                                ui.add(
-                                    Badge::new(&format!(
-                                        "{} {} · {} {}",
-                                        tr("inspector.row"),
-                                        r + 1,
-                                        tr("inspector.col"),
-                                        c + 1
-                                    ))
-                                    .variant(BadgeVariant::Outline),
-                                );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .add(
-                                            Button::new(tr("key.clear"))
-                                                .icon(icons::TRASH_2)
-                                                .variant(ButtonVariant::Outline)
-                                                .size(ButtonSize::Sm),
-                                        )
-                                        .clicked()
-                                    {
+                                    let ghost = |ic| Button::icon_only(ic).variant(ButtonVariant::Ghost).size(ButtonSize::Icon);
+                                    if tooltip(ui.add(ghost(icons::TRASH_2)), tr("key.clear")).clicked() {
                                         req.clear = true;
                                     }
-                                    let run = Button::new(tr("key.run"))
-                                        .icon(icons::PLAY)
-                                        .variant(ButtonVariant::Secondary)
-                                        .size(ButtonSize::Sm);
-                                    if tooltip(ui.add(run), tr("key.run.hint")).clicked() {
+                                    if tooltip(ui.add(ghost(icons::COPY_PLUS)), tr("key.duplicate")).clicked() {
+                                        req.duplicate = true;
+                                    }
+                                    if tooltip(ui.add(ghost(icons::PLAY)), tr("key.run")).clicked() {
                                         req.run = true;
                                     }
+                                    muted(ui, &format!("{}·{}", r + 1, c + 1));
                                 });
                             });
                             ui.add_space(12.0);
@@ -174,6 +154,9 @@ pub fn inspector(ui: &mut Ui, ed: &mut Editor, layout: KeyLayout) {
             }
             if req.run {
                 ed.run_request = Some(idx);
+            }
+            if req.duplicate {
+                ed.duplicate_key(idx);
             }
             if let Some(id) = req.open_folder {
                 ed.open_folder(id);
@@ -295,6 +278,14 @@ fn fields(
                 ui.end_row();
             }
 
+            if k.action == actions::PLACEHOLDER {
+                muted(ui, tr("action.placeholder"));
+                ui.vertical(|ui| {
+                    muted(ui, tr("inspector.placeholder"));
+                    ui.label(egui::RichText::new(&k.param).monospace());
+                });
+                ui.end_row();
+            }
             if let Some(id) = k.folder_id() {
                 muted(ui, tr("action.folder"));
                 if ui
@@ -324,13 +315,18 @@ fn fields(
                 ui.end_row();
             }
 
+            if k.action != actions::BACK && k.folder_id().is_none() {
+                muted(ui, tr("inspector.hold"));
+                hold_row(ui, k);
+                ui.end_row();
+            }
+
             muted(ui, tr("inspector.colors"));
             ui.horizontal(|ui| {
-                ui.color_edit_button_srgb(&mut k.background);
-                muted(ui, tr("inspector.background"));
-                ui.add_space(12.0);
-                ui.color_edit_button_srgb(&mut k.foreground);
-                muted(ui, tr("inspector.foreground"));
+                let r = ui.color_edit_button_srgb(&mut k.background);
+                tooltip(r, tr("inspector.background"));
+                let r = ui.color_edit_button_srgb(&mut k.foreground);
+                tooltip(r, tr("inspector.foreground"));
             });
             ui.end_row();
 
@@ -342,23 +338,17 @@ fn fields(
                     tr("inspector.icon")
                 },
             );
-            ui.vertical(|ui| {
-                if !k.image.is_empty() {
-                    ui.horizontal(|ui| {
-                        muted(ui, tr("inspector.image_set"));
-                        if ui
-                            .add(
-                                Button::new(tr("inspector.image_remove"))
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Sm),
-                            )
-                            .clicked()
-                        {
-                            k.image.clear();
-                        }
-                    });
-                }
+            ui.horizontal(|ui| {
                 if icon_picker(ui, "icons-main", &mut k.icon) {
+                    k.image.clear();
+                }
+                if !k.image.is_empty()
+                    && tooltip(
+                        ui.add(Button::icon_only(icons::X).variant(ButtonVariant::Ghost).size(ButtonSize::Icon)),
+                        tr("inspector.image_remove"),
+                    )
+                    .clicked()
+                {
                     k.image.clear();
                 }
             });
@@ -370,6 +360,33 @@ fn fields(
                 ui.end_row();
             }
         });
+}
+
+/// Long-press action: any step action (with its parameter), or none.
+fn hold_row(ui: &mut Ui, k: &mut KeyConfig) {
+    let choices: Vec<&'static actions::ActionDef> =
+        actions::CATALOG.iter().filter(|a| a.is_step()).collect();
+    let none = if matches!(k.action.as_str(), actions::COUNTER | actions::STOPWATCH | actions::COUNTDOWN) {
+        tr("inspector.hold_reset")
+    } else {
+        tr("inspector.step_none")
+    };
+    let mut names: Vec<&str> = vec![none];
+    names.extend(choices.iter().map(|a| a.name()));
+    let step = k.hold.get_or_insert_with(Step::default);
+    let mut sel = choices.iter().position(|a| a.id == step.action).map_or(0, |p| p + 1);
+    ui.horizontal(|ui| {
+        if ui.add(Select::new("hold-action", &mut sel, &names).width(200.0)).changed() {
+            step.action = if sel == 0 { String::new() } else { choices[sel - 1].id.to_owned() };
+            step.param.clear();
+        }
+        if let Some(p) = actions::find(&step.action).and_then(|d| d.param) {
+            ui.add(Input::new(&mut step.param).placeholder(p.placeholder()).width(180.0).id_salt("hold-param"));
+        }
+    });
+    if step.action.is_empty() {
+        k.hold = None;
+    }
 }
 
 /// Step list of a multi action (any number, with delays) or a toggle (exactly on/off).
@@ -500,27 +517,38 @@ fn steps(ui: &mut Ui, steps: &mut Vec<Step>, toggle: bool, req: &mut Requests) {
     }
 }
 
-fn empty(ui: &mut Ui, ic: &str, title: &str, hint: &str) {
-    let t = theme::current(ui.ctx());
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        icon(ui, ic, 20.0, t.muted_fg);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            text(ui, title, 14.0, fonts::Weight::Medium, t.fg);
-            muted(ui, hint);
-        });
-    });
+fn empty(ui: &mut Ui, msg: &str) {
+    ui.add_space(4.0);
+    muted(ui, msg);
 }
 
-/// Returns true when the user picked an icon.
+/// Button showing the current icon; opens a grid to pick another. True when picked.
 fn icon_picker(ui: &mut Ui, id: &str, current: &mut String) -> bool {
+    let shown: &'static str = icons::ALL
+        .iter()
+        .map(|(_, g)| *g)
+        .find(|g| *g == current.as_str())
+        .unwrap_or(icons::SQUARE_DASHED);
+    let resp = ui.push_id(id, |ui| {
+        ui.add(Button::icon_only(shown).variant(ButtonVariant::Outline).size(ButtonSize::Icon))
+    }).inner;
+    let mut picked = false;
+    egui::Popup::menu(&resp).show(|ui| {
+        picked = icon_grid(ui, id, current);
+        if picked {
+            ui.close();
+        }
+    });
+    picked
+}
+
+fn icon_grid(ui: &mut Ui, id: &str, current: &mut String) -> bool {
     let t = theme::current(ui.ctx());
     let mut picked = false;
     ui.push_id(id, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
-            ui.set_max_width(16.0 * 32.0);
+            ui.set_max_width(10.0 * 32.0);
             for (i, ic) in std::iter::once("")
                 .chain(ICON_CHOICES.iter().copied())
                 .enumerate()
@@ -538,7 +566,7 @@ fn icon_picker(ui: &mut Ui, id: &str, current: &mut String) -> bool {
                     ),
                 );
                 if active {
-                    theme::shimmer_stroke(ui, r.shrink(0.5), 6.0, 1.0, 0.9, false);
+                    ui.painter().rect_stroke(r.shrink(0.5), 6.0, Stroke::new(1.0, t.ring), StrokeKind::Inside);
                 }
                 if ic.is_empty() {
                     paint_icon(

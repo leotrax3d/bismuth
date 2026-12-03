@@ -119,7 +119,7 @@ impl Widget for Button<'_> {
             StrokeKind::Inside,
         );
         if self.active {
-            theme::shimmer_stroke(ui, rect.shrink(0.5), RADIUS as f32, 1.0, 0.9, false);
+            ui.painter().rect_stroke(rect.shrink(0.5), RADIUS, Stroke::new(1.0, t.ring), StrokeKind::Inside);
         }
 
         let fg = fg.gamma_multiply(opacity);

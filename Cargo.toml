@@ -22,6 +22,9 @@ sysinfo = "0.40.5"
 chrono = "0.4.45"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "flac"] }
 rfd = "0.18.0"
+serde_json = "1.0.154"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [profile.dev.package."*"]
 opt-level = 2

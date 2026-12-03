@@ -17,6 +17,8 @@ pub struct KeyVisual {
     pub icon: String,
     /// Path of a PNG drawn instead of the glyph (e.g. an app icon), or empty.
     pub image: String,
+    /// Draw `image` over the whole key instead of in the icon area.
+    pub fill: bool,
     pub title: String,
 }
 
@@ -100,7 +102,7 @@ pub fn key_svg(v: &KeyVisual) -> String {
         hex(v.background)
     );
     let title = v.title.trim();
-    let has_icon = !v.icon.is_empty() || !v.image.is_empty();
+    let has_icon = !v.icon.is_empty() || (!v.image.is_empty() && !v.fill);
     if !v.icon.is_empty() {
         let (size, y) = if title.is_empty() {
             (36.0, 36.0)
@@ -153,9 +155,33 @@ pub fn render_key(v: &KeyVisual, size: u32) -> RgbImage {
         dst.0 = [src.red(), src.green(), src.blue()];
     }
     if !v.image.is_empty() {
-        draw_image(&mut img, &v.image, !title_is_empty(v));
+        draw_image(&mut img, &v.image, !title_is_empty(v), v.fill);
+        if v.fill && !title_is_empty(v) {
+            // Title on top of full-key artwork: render the text layer again over it.
+            let text_only = KeyVisual { image: String::new(), icon: String::new(), ..v.clone() };
+            overlay_text(&mut img, &text_only, size);
+        }
     }
     img
+}
+
+/// Draw only the title of `v` (transparent background) onto `img`.
+fn overlay_text(img: &mut RgbImage, v: &KeyVisual, size: u32) {
+    let svg = key_svg(v).replacen(&format!(r#"<rect width="72" height="72" fill="{}"/>"#, hex(v.background)), "", 1);
+    let opts = usvg::Options { fontdb: fontdb(), ..Default::default() };
+    let (Ok(tree), Some(mut pm)) = (usvg::Tree::from_str(&svg, &opts), tiny_skia::Pixmap::new(size, size)) else { return };
+    let s = size as f32 / 72.0;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(s, s), &mut pm.as_mut());
+    for (dst, src) in img.pixels_mut().zip(pm.pixels()) {
+        let a = src.alpha() as u32;
+        if a == 0 {
+            continue;
+        }
+        let c = src.demultiply();
+        for (i, v) in [c.red(), c.green(), c.blue()].into_iter().enumerate() {
+            dst.0[i] = ((v as u32 * a + dst.0[i] as u32 * (255 - a)) / 255) as u8;
+        }
+    }
 }
 
 fn title_is_empty(v: &KeyVisual) -> bool {
@@ -163,13 +189,15 @@ fn title_is_empty(v: &KeyVisual) -> bool {
 }
 
 /// Blend a picture into the icon area (same place and size as a glyph would take).
-fn draw_image(img: &mut RgbImage, path: &str, with_title: bool) {
+fn draw_image(img: &mut RgbImage, path: &str, with_title: bool, fill: bool) {
     let Ok(src) = image::open(path) else {
         log::warn!("cannot load key image {path}");
         return;
     };
     let size = img.width() as f32;
-    let (box_size, center_y) = if with_title {
+    let (box_size, center_y) = if fill {
+        (size, 0.5 * size)
+    } else if with_title {
         (0.50 * size, 29.0 / 72.0 * size)
     } else {
         (0.66 * size, 0.5 * size)

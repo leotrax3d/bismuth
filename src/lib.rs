@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod device;
 pub mod i18n;
+pub mod import;
 pub mod platform;
 pub mod profile;
 pub mod render;

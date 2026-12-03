@@ -21,17 +21,17 @@ impl Widget for Switch<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let t = theme::current(ui.ctx());
         ui.horizontal(|ui| {
-            let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(44.0, 24.0), Sense::click());
+            let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), Sense::click());
             if resp.clicked() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Space))) {
                 *self.on = !*self.on;
                 resp.mark_changed();
             }
             let k = theme::anim(ui.ctx(), resp.id, *self.on);
             let p = ui.painter();
-            p.rect_filled(rect, 12, theme::lerp(t.input, t.primary, k));
-            let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, k);
-            p.circle_filled(egui::pos2(x, rect.center().y), 10.0, t.bg);
-            focus_ring(ui, &resp, 12);
+            p.rect_filled(rect, 9, theme::lerp(t.input, t.primary, k));
+            let x = egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, k);
+            p.circle_filled(egui::pos2(x, rect.center().y), 7.5, t.bg);
+            focus_ring(ui, &resp, 9);
             if let Some(l) = self.label {
                 let lr = ui.label(l);
                 if lr.clicked() {

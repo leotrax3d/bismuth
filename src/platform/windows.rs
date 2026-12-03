@@ -179,8 +179,7 @@ unsafe fn hicon_to_rgba(icon: HICON) -> Option<image::RgbaImage> {
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
-pub fn set_autostart(on: bool) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+pub fn set_autostart(exe: &std::path::Path, on: bool) -> Result<(), String> {
     let mut cmd = Command::new("reg");
     if on {
         cmd.args(["add", RUN_KEY, "/v", "Bismuth", "/t", "REG_SZ", "/f", "/d"])

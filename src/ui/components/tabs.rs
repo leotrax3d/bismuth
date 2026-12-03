@@ -61,7 +61,7 @@ impl Widget for Tabs<'_> {
             let w = ctx.animate_value_with_time(self.id.with("w"), target.width(), theme::ANIM);
             let ind = egui::Rect::from_min_size(egui::pos2(l, target.top()), Vec2::new(w, target.height()));
             ui.painter().rect_filled(ind, RADIUS - 2, if t.is_dark() { t.bg } else { t.card });
-            theme::shimmer_stroke(ui, ind.shrink(0.5), (RADIUS - 2) as f32, 1.0, 0.55, false);
+            ui.painter().rect_stroke(ind, RADIUS - 2, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
         }
         for (i, (r, tab)) in slots.iter().enumerate() {
             let active = i == *self.selected;

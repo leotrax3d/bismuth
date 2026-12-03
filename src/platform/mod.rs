@@ -1,6 +1,7 @@
 //! OS specific helpers: launching things, the active window, autostart, tray, app icons.
 
 pub mod executor;
+pub mod install;
 pub mod tray;
 
 #[cfg(target_os = "linux")]
@@ -48,8 +49,34 @@ pub fn run_command(cmd: &str) -> Result<(), String> {
     os::run_command(cmd)
 }
 
+/// Start this exe (or the installed copy) with the system, minimized to the tray.
+pub fn lock_screen() -> Result<(), String> {
+    #[cfg(windows)]
+    return os::run_command("rundll32.exe user32.dll,LockWorkStation");
+    #[cfg(not(windows))]
+    return os::run_command("loginctl lock-session || xdg-screensaver lock");
+}
+
+pub fn sleep() -> Result<(), String> {
+    #[cfg(windows)]
+    return os::run_command(
+        "powershell -NoProfile -WindowStyle Hidden -Command \"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)\"",
+    );
+    #[cfg(not(windows))]
+    return os::run_command("systemctl suspend");
+}
+
 pub fn set_autostart(on: bool) -> Result<(), String> {
-    os::set_autostart(on)
+    let exe = if install::running_installed() || !install::installed_exe().is_file() {
+        std::env::current_exe().map_err(|e| e.to_string())?
+    } else {
+        install::installed_exe()
+    };
+    set_autostart_for(&exe, on)
+}
+
+pub fn set_autostart_for(exe: &std::path::Path, on: bool) -> Result<(), String> {
+    os::set_autostart(exe, on)
 }
 
 /// The program's icon (Windows .exe/.dll/.ico; `None` elsewhere).

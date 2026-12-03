@@ -6,6 +6,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveData {
     pub clock: String,
+    pub date: String,
     pub cpu: f32,
     pub ram: f32,
 }
@@ -15,6 +16,7 @@ impl LiveData {
     pub fn value(&self, action: &str) -> Option<String> {
         match action {
             "live.clock" => Some(self.clock.clone()),
+            "live.date" => Some(self.date.clone()),
             "live.cpu" => Some(format!("{:.0}%", self.cpu)),
             "live.ram" => Some(format!("{:.0}%", self.ram)),
             _ => None,
@@ -55,12 +57,13 @@ impl Live {
                     };
                     let next = LiveData {
                         clock: chrono::Local::now().format("%H:%M").to_string(),
+                        date: chrono::Local::now().format("%d.%m.").to_string(),
                         cpu: sys.global_cpu_usage(),
                         ram,
                     };
                     let mut cur = shared.lock().unwrap_or_else(|e| e.into_inner());
                     // Compare what is shown (rounded), so keys are only redrawn when needed.
-                    let changed = ["live.clock", "live.cpu", "live.ram"]
+                    let changed = ["live.clock", "live.date", "live.cpu", "live.ram"]
                         .iter()
                         .any(|a| cur.value(a) != next.value(a));
                     *cur = next;

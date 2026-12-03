@@ -85,7 +85,7 @@ fn autostart_file() -> std::path::PathBuf {
     base.join("autostart").join("bismuth.desktop")
 }
 
-pub fn set_autostart(on: bool) -> Result<(), String> {
+pub fn set_autostart(exe: &std::path::Path, on: bool) -> Result<(), String> {
     let f = autostart_file();
     if !on {
         return match std::fs::remove_file(&f) {
@@ -93,7 +93,6 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
             _ => Ok(()),
         };
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let text = format!(
         "[Desktop Entry]\nType=Application\nName=Bismuth\nExec=\"{}\" --minimized\nX-GNOME-Autostart-enabled=true\n",
         exe.display()

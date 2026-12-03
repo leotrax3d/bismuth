@@ -83,6 +83,14 @@ impl Worker {
                 self.players.drain(..).for_each(|p| p.stop());
                 Ok(())
             }
+            OsTask::Http(r) => http(r),
+            OsTask::Lock => super::lock_screen(),
+            OsTask::Sleep => super::sleep(),
+            // Windows: snipping overlay (Win+Shift+S); Linux: the desktop's Print handler.
+            #[cfg(windows)]
+            OsTask::Screenshot => self.chord(&[Key::Meta, Key::Shift], Some(Key::Unicode('s'))),
+            #[cfg(not(windows))]
+            OsTask::Screenshot => self.chord(&[], Some(Key::PrintScr)),
         }
     }
 
@@ -122,6 +130,7 @@ impl Worker {
             MediaKey::VolumeUp => Key::VolumeUp,
             MediaKey::VolumeDown => Key::VolumeDown,
             MediaKey::Mute => Key::VolumeMute,
+            MediaKey::Stop => Key::MediaStop,
             #[cfg(all(unix, not(target_os = "macos")))]
             MediaKey::MicMute => Key::MicMute,
             // Windows has no mic-mute key; Win+Alt+K is the system-wide call mute (Windows 11).
@@ -150,6 +159,35 @@ impl Worker {
         self.players.push(player);
         Ok(())
     }
+}
+
+/// `[METHOD ]URL[ BODY]`, e.g. `POST https://ha.local/api/webhook/x {"on":true}`.
+pub fn parse_request(r: &str) -> (String, String, String) {
+    let r = r.trim();
+    let (method, rest) = match r.split_once(char::is_whitespace) {
+        Some((m, rest)) if m.chars().all(|c| c.is_ascii_uppercase()) => (m.to_owned(), rest.trim_start()),
+        _ => ("GET".to_owned(), r),
+    };
+    let (url, body) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    (method, url.to_owned(), body.trim().to_owned())
+}
+
+fn http(r: &str) -> Result<(), String> {
+    let (method, url, body) = parse_request(r);
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    let ct = if body.starts_with('{') || body.starts_with('[') { "application/json" } else { "text/plain" };
+    let res = match method.as_str() {
+        "GET" => agent.get(&url).call(),
+        "DELETE" => agent.delete(&url).call(),
+        "POST" => agent.post(&url).header("Content-Type", ct).send(body.as_str()),
+        "PUT" => agent.put(&url).header("Content-Type", ct).send(body.as_str()),
+        "PATCH" => agent.patch(&url).header("Content-Type", ct).send(body.as_str()),
+        m => return Err(format!("HTTP method {m}")),
+    };
+    res.map(|_| ()).map_err(|e| format!("{url}: {e}"))
 }
 
 fn modifier(m: Modifier) -> Key {
@@ -214,4 +252,14 @@ fn function_key(n: u8) -> Option<Key> {
         return Some([Key::F21, Key::F22, Key::F23, Key::F24][n as usize - 21]);
     }
     KEYS.get((n as usize).checked_sub(1)?).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn request_parsing() {
+        use super::parse_request as p;
+        assert_eq!(p("https://x.org/a"), ("GET".into(), "https://x.org/a".into(), String::new()));
+        assert_eq!(p("POST https://x.org {\"a\": 1}"), ("POST".into(), "https://x.org".into(), "{\"a\": 1}".into()));
+    }
 }

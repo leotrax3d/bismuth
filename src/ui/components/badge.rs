@@ -36,10 +36,10 @@ impl Widget for Badge<'_> {
             BadgeVariant::Destructive => (t.destructive_fg, t.destructive, None),
             BadgeVariant::Success => (t.success, t.success.gamma_multiply(0.15), Some(t.success.gamma_multiply(0.4))),
         };
-        let g = ui.painter().layout_no_wrap(self.text.to_owned(), fonts::font(12.0, fonts::Weight::SemiBold), fg);
-        let size = Vec2::new(g.size().x + 20.0, 22.0);
+        let g = ui.painter().layout_no_wrap(self.text.to_owned(), fonts::font(12.0, fonts::Weight::Medium), fg);
+        let size = Vec2::new(g.size().x + 16.0, 20.0);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-        ui.painter().rect(rect, 6, bg, border.map_or(Stroke::NONE, |c| Stroke::new(1.0, c)), StrokeKind::Inside);
+        ui.painter().rect(rect, 10, bg, border.map_or(Stroke::NONE, |c| Stroke::new(1.0, c)), StrokeKind::Inside);
         ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
         resp
     }

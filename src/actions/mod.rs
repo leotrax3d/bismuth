@@ -16,6 +16,13 @@ pub const BACK: &str = "nav.back";
 pub const MULTI: &str = "multi.sequence";
 pub const TOGGLE: &str = "multi.toggle";
 pub const OPEN_APP: &str = "sys.open_app";
+pub const COUNTER: &str = "live.counter";
+pub const STOPWATCH: &str = "live.stopwatch";
+pub const COUNTDOWN: &str = "live.countdown";
+/// Long-press threshold for hold actions.
+pub const HOLD_MS: u64 = 500;
+/// Imported action Bismuth cannot run; `param` keeps the original action id.
+pub const PLACEHOLDER: &str = "other.placeholder";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
@@ -75,6 +82,9 @@ pub enum Param {
     Text,
     Command,
     Sound,
+    Percent,
+    Request,
+    Duration,
 }
 
 impl Param {
@@ -88,6 +98,9 @@ impl Param {
             Param::Text => tr("param.text"),
             Param::Command => tr("param.command"),
             Param::Sound => tr("param.sound"),
+            Param::Percent => tr("param.percent"),
+            Param::Request => tr("param.request"),
+            Param::Duration => tr("param.duration"),
         }
     }
     pub fn placeholder(self) -> &'static str {
@@ -100,6 +113,9 @@ impl Param {
             Param::Text => tr("param.text.placeholder"),
             Param::Command => tr("param.command.placeholder"),
             Param::Sound => tr("param.sound.placeholder"),
+            Param::Percent => "50",
+            Param::Request => "POST https://… {\"on\":true}",
+            Param::Duration => "5:00",
         }
     }
     /// Whether a file picker button makes sense next to the input.
@@ -123,11 +139,11 @@ impl ActionDef {
     }
     /// Can be a step of a multi action / toggle (no nesting, no folders).
     pub fn is_step(&self) -> bool {
-        !matches!(self.id, FOLDER | BACK | MULTI | TOGGLE) && self.category != Category::Live
+        !matches!(self.id, FOLDER | BACK | MULTI | TOGGLE | PLACEHOLDER) && self.category != Category::Live
     }
     /// Shown in the sidebar (the back key is created automatically inside folders).
     pub fn in_sidebar(&self) -> bool {
-        self.id != BACK
+        self.id != BACK && self.id != PLACEHOLDER
     }
 }
 
@@ -183,6 +199,8 @@ pub const CATALOG: &[ActionDef] = &[
         icons::ARROW_LEFT,
         None,
     ),
+    def("nav.first_page", Category::Navigation, "action.first_page", icons::HOUSE, None),
+    def("nav.next_profile", Category::Navigation, "action.next_profile", icons::ARROW_LEFT_RIGHT, None),
     def(
         "nav.profile",
         Category::Navigation,
@@ -225,6 +243,10 @@ pub const CATALOG: &[ActionDef] = &[
         icons::TERMINAL,
         Some(Param::Command),
     ),
+    def("sys.http", Category::System, "action.http", icons::WEBHOOK, Some(Param::Request)),
+    def("sys.screenshot", Category::System, "action.screenshot", icons::SCAN, None),
+    def("sys.lock", Category::System, "action.lock", icons::LOCK, None),
+    def("sys.sleep", Category::System, "action.sleep", icons::MOON, None),
     def(
         "media.play_pause",
         Category::Media,
@@ -232,6 +254,7 @@ pub const CATALOG: &[ActionDef] = &[
         icons::PLAY,
         None,
     ),
+    def("media.stop", Category::Media, "action.stop", icons::SQUARE_STOP, None),
     def(
         "media.next",
         Category::Media,
@@ -316,6 +339,8 @@ pub const CATALOG: &[ActionDef] = &[
         icons::SUN_DIM,
         None,
     ),
+    def("dev.brightness_set", Category::Device, "action.brightness_set", icons::SUN, Some(Param::Percent)),
+    def("dev.screen_off", Category::Device, "action.screen_off", icons::MONITOR_OFF, None),
     def(
         "live.clock",
         Category::Live,
@@ -331,6 +356,11 @@ pub const CATALOG: &[ActionDef] = &[
         icons::MEMORY_STICK,
         None,
     ),
+    def("live.date", Category::Live, "action.date", icons::CALENDAR, None),
+    def(COUNTER, Category::Live, "action.counter", icons::HASH, None),
+    def(STOPWATCH, Category::Live, "action.stopwatch", icons::TIMER, None),
+    def(COUNTDOWN, Category::Live, "action.countdown", icons::HOURGLASS, Some(Param::Duration)),
+    def(PLACEHOLDER, Category::System, "action.placeholder", icons::SQUARE_DASHED, None),
 ];
 
 pub fn find(id: &str) -> Option<&'static ActionDef> {
@@ -353,6 +383,7 @@ pub enum MediaKey {
     VolumeDown,
     Mute,
     MicMute,
+    Stop,
 }
 
 /// Work done outside the UI thread.
@@ -366,6 +397,11 @@ pub enum OsTask {
     Media(MediaKey),
     PlaySound(String),
     StopSounds,
+    /// `[METHOD ]URL[ BODY]`
+    Http(String),
+    Screenshot,
+    Lock,
+    Sleep,
 }
 
 /// What a key press asks the app to do.
@@ -379,6 +415,14 @@ pub enum Effect {
     Back,
     Profile(String),
     Brightness(i8),
+    SetBrightness(u8),
+    ScreenOff,
+    FirstPage,
+    NextProfile,
+    /// Counter +1, stopwatch / countdown start-stop on the pressed key.
+    Tick,
+    /// Reset the pressed key's counter or timer (default hold action of those keys).
+    Reset,
     /// Flip the pressed toggle key's state.
     Toggle,
     /// OS tasks with a delay (ms) before each, run in order on the executor.
@@ -432,6 +476,16 @@ fn effects(id: &str, p: &Press) -> Vec<Effect> {
         "nav.profile" if !param.is_empty() => vec![Effect::Profile(param)],
         "dev.brightness_up" => vec![Effect::Brightness(10)],
         "dev.brightness_down" => vec![Effect::Brightness(-10)],
+        "dev.brightness_set" => param
+            .trim_end_matches('%')
+            .parse::<u8>()
+            .map(|b| vec![Effect::SetBrightness(b.min(100))])
+            .unwrap_or_default(),
+        "dev.screen_off" => vec![Effect::ScreenOff],
+        "nav.first_page" => vec![Effect::FirstPage],
+        "nav.next_profile" => vec![Effect::NextProfile],
+        COUNTER | STOPWATCH | COUNTDOWN => vec![Effect::Tick],
+        "key.reset" => vec![Effect::Reset],
         _ => os_task(id, &param).map(os).unwrap_or_default(),
     }
 }
@@ -446,6 +500,11 @@ fn os_task(id: &str, param: &str) -> Option<OsTask> {
         "sys.text" => need(OsTask::Text),
         "sound.play" => need(OsTask::PlaySound),
         "sound.stop" => Some(OsTask::StopSounds),
+        "sys.http" => need(OsTask::Http),
+        "sys.screenshot" => Some(OsTask::Screenshot),
+        "sys.lock" => Some(OsTask::Lock),
+        "sys.sleep" => Some(OsTask::Sleep),
+        "media.stop" => Some(OsTask::Media(MediaKey::Stop)),
         "media.play_pause" => Some(OsTask::Media(MediaKey::PlayPause)),
         "media.next" => Some(OsTask::Media(MediaKey::Next)),
         "media.prev" => Some(OsTask::Media(MediaKey::Prev)),
@@ -520,12 +579,26 @@ impl Action for ById {
     }
 }
 
+/// What holding a key does: its own hold step, else a reset for counters and timers.
+pub fn hold(k: &KeyConfig) -> Option<Vec<Effect>> {
+    if let Some(step) = k.hold.as_ref().filter(|s| !s.action.is_empty()) {
+        return Some(run_steps(std::slice::from_ref(step)));
+    }
+    matches!(k.action.as_str(), COUNTER | STOPWATCH | COUNTDOWN).then(|| vec![Effect::Reset])
+}
+
+/// Parses `5:00`, `90`, `1:30:00` into seconds.
+pub fn parse_duration(s: &str) -> Option<u64> {
+    s.trim().split(':').try_fold(0u64, |acc, part| Some(acc * 60 + part.trim().parse::<u64>().ok()?))
+}
+
 /// What pressing a key with this action does.
 pub fn press(k: &KeyConfig) -> Vec<Effect> {
     let p = Press::of(k);
     let action: &dyn Action = match k.action.as_str() {
         MULTI => &Multi,
         TOGGLE => &Toggle,
+        COUNTER | STOPWATCH | COUNTDOWN => return effects(&k.action, &p),
         id if id.starts_with("live.") => &Live,
         _ => {
             let Some(def) = find(&k.action) else {
@@ -588,6 +661,19 @@ mod tests {
         );
         assert!(press(&key("live.clock", "")).is_empty());
         assert!(press(&key("does.not.exist", "")).is_empty());
+    }
+
+    #[test]
+    fn new_actions() {
+        assert_eq!(press(&key("dev.brightness_set", "70%")), vec![Effect::SetBrightness(70)]);
+        assert_eq!(press(&key(COUNTER, "")), vec![Effect::Tick]);
+        assert_eq!(hold(&key(STOPWATCH, "")), Some(vec![Effect::Reset]));
+        assert_eq!(hold(&key("media.mute", "")), None);
+        let mut k = key("media.mute", "");
+        k.hold = Some(Step { action: "sys.lock".into(), ..Default::default() });
+        assert_eq!(hold(&k), Some(vec![Effect::Os(vec![(0, OsTask::Lock)])]));
+        assert_eq!(parse_duration("1:30"), Some(90));
+        assert_eq!(parse_duration("x"), None);
     }
 
     #[test]
