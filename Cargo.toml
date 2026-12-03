@@ -1,0 +1,20 @@
+[package]
+name = "bismuth"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Free and open-source controller for Elgato Stream Deck devices (not affiliated with Elgato/Corsair)"
+repository = "https://github.com/bismuth-deck/bismuth"
+readme = "README.md"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "accesskit", "default_fonts"] }
+hidapi = "2.6"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+crossbeam-channel = "0.5"
+log = "0.4"
+env_logger = "0.11"
+resvg = { version = "0.50", default-features = false, features = ["text"] }
+
+[profile.dev.package."*"]
+opt-level = 2

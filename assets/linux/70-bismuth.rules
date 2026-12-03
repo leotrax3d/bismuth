@@ -1,0 +1,4 @@
+# Bismuth: allow users to access Elgato Stream Deck devices without root.
+# Install: sudo cp 70-bismuth.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0fd9", TAG+="uaccess", MODE="0660"
+KERNEL=="hidraw*", ATTRS{idVendor}=="0fd9", TAG+="uaccess", MODE="0660"

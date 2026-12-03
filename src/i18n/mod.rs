@@ -1,0 +1,273 @@
+//! Translations (English, German). All user-visible strings go through [`tr`].
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    En,
+    De,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 2] = [Lang::En, Lang::De];
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::De => "Deutsch",
+        }
+    }
+    /// Pick a language from the system locale (`LANG`, `LC_ALL`, Windows UI language).
+    pub fn from_system() -> Lang {
+        let env = ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok())
+            .unwrap_or_default();
+        if env.to_lowercase().starts_with("de") || system_is_german() { Lang::De } else { Lang::En }
+    }
+}
+
+#[cfg(windows)]
+fn system_is_german() -> bool {
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // Primary language id 0x07 = German.
+    (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == 0x07
+}
+
+#[cfg(not(windows))]
+fn system_is_german() -> bool {
+    false
+}
+
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_lang(lang: Lang) {
+    LANG.store(lang as u8, Ordering::Relaxed);
+}
+
+pub fn lang() -> Lang {
+    if LANG.load(Ordering::Relaxed) == Lang::De as u8 { Lang::De } else { Lang::En }
+}
+
+/// Translate `key`. Unknown keys are returned unchanged (and are caught by a test).
+pub fn tr(key: &'static str) -> &'static str {
+    match STRINGS.iter().find(|(k, _, _)| *k == key) {
+        Some((_, en, de)) => match lang() {
+            Lang::En => en,
+            Lang::De => de,
+        },
+        None => key,
+    }
+}
+
+/// (key, English, German)
+pub static STRINGS: &[(&str, &str, &str)] = &[
+    ("app.name", "Bismuth", "Bismuth"),
+    ("app.tagline", "Open-source Stream Deck controller", "Open-Source-Controller für Stream Decks"),
+    ("app.disclaimer", "Not affiliated with Elgato or Corsair.", "Nicht mit Elgato oder Corsair verbunden."),
+    ("titlebar.minimize", "Minimize", "Minimieren"),
+    ("titlebar.maximize", "Maximize", "Maximieren"),
+    ("titlebar.restore", "Restore", "Wiederherstellen"),
+    ("titlebar.close", "Close", "Schließen"),
+    ("titlebar.theme", "Toggle theme", "Design wechseln"),
+    ("titlebar.gallery", "Component gallery (F12)", "Komponenten-Galerie (F12)"),
+    ("device.title", "Device", "Gerät"),
+    ("device.searching", "Searching for a Stream Deck…", "Suche nach einem Stream Deck…"),
+    ("device.searching.hint", "Plug in a supported device. It is detected automatically.", "Schließe ein unterstütztes Gerät an. Es wird automatisch erkannt."),
+    ("device.connected", "Connected", "Verbunden"),
+    ("device.disconnected", "Disconnected", "Getrennt"),
+    ("device.busy", "Device in use", "Gerät belegt"),
+    ("device.busy.elgato", "The Elgato Stream Deck app is using this device. Quit it (also from the tray) so Bismuth can connect.", "Die Elgato-Stream-Deck-App verwendet dieses Gerät. Beende sie (auch im Infobereich), damit Bismuth sich verbinden kann."),
+    ("device.busy.other", "Another application is using this device. Close it so Bismuth can connect.", "Eine andere Anwendung verwendet dieses Gerät. Schließe sie, damit Bismuth sich verbinden kann."),
+    ("device.busy.linux", "On Linux, also check that the udev rule is installed.", "Prüfe unter Linux auch, ob die udev-Regel installiert ist."),
+    ("device.firmware", "Firmware", "Firmware"),
+    ("device.serial", "Serial number", "Seriennummer"),
+    ("device.keys", "Keys", "Tasten"),
+    ("device.brightness", "Brightness", "Helligkeit"),
+    ("device.preview", "Live key preview – press a key on the device.", "Live-Vorschau – drücke eine Taste am Gerät."),
+    ("device.error", "Device error", "Gerätefehler"),
+    ("toast.connected", "Device connected", "Gerät verbunden"),
+    ("toast.disconnected", "Device disconnected", "Gerät getrennt"),
+    ("gallery.title", "Component gallery", "Komponenten-Galerie"),
+    ("gallery.subtitle", "All building blocks of the Bismuth design system. Press F12 to close.", "Alle Bausteine des Bismuth-Designsystems. F12 schließt die Galerie."),
+    ("gallery.tokens", "Color tokens", "Farb-Tokens"),
+    ("gallery.typography", "Typography", "Typografie"),
+    ("gallery.buttons", "Buttons", "Buttons"),
+    ("gallery.inputs", "Inputs", "Eingaben"),
+    ("gallery.controls", "Controls", "Steuerelemente"),
+    ("gallery.tabs", "Tabs", "Tabs"),
+    ("gallery.badges", "Badges", "Badges"),
+    ("gallery.overlays", "Overlays", "Overlays"),
+    ("gallery.icons", "Icons", "Icons"),
+    ("gallery.scroll", "Scroll area", "Scrollbereich"),
+    ("gallery.language", "Language", "Sprache"),
+    ("gallery.heading", "Heading", "Überschrift"),
+    ("gallery.body", "The quick brown fox jumps over the lazy dog.", "Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich."),
+    ("gallery.muted", "Muted helper text for descriptions.", "Gedämpfter Hilfstext für Beschreibungen."),
+    ("gallery.row", "Row", "Zeile"),
+    ("button.default", "Default", "Standard"),
+    ("button.secondary", "Secondary", "Sekundär"),
+    ("button.outline", "Outline", "Umriss"),
+    ("button.ghost", "Ghost", "Ghost"),
+    ("button.destructive", "Destructive", "Löschen"),
+    ("button.link", "Link", "Link"),
+    ("button.small", "Small", "Klein"),
+    ("button.large", "Large", "Groß"),
+    ("button.disabled", "Disabled", "Deaktiviert"),
+    ("button.with_icon", "New profile", "Neues Profil"),
+    ("button.cancel", "Cancel", "Abbrechen"),
+    ("button.continue", "Continue", "Weiter"),
+    ("input.placeholder", "Profile name", "Profilname"),
+    ("input.search", "Search actions…", "Aktionen suchen…"),
+    ("select.placeholder", "Choose…", "Auswählen…"),
+    ("select.option.obs", "Streaming", "Streaming"),
+    ("select.option.work", "Work", "Arbeit"),
+    ("select.option.gaming", "Gaming", "Gaming"),
+    ("switch.autostart", "Start with system", "Mit dem System starten"),
+    ("switch.screensaver", "Screensaver", "Bildschirmschoner"),
+    ("tabs.keys", "Keys", "Tasten"),
+    ("tabs.pages", "Pages", "Seiten"),
+    ("tabs.settings", "Settings", "Einstellungen"),
+    ("tabs.content.keys", "Assign actions to keys by dragging them from the sidebar.", "Weise Tasten Aktionen zu, indem du sie aus der Seitenleiste ziehst."),
+    ("tabs.content.pages", "Each profile can have several pages.", "Jedes Profil kann mehrere Seiten haben."),
+    ("tabs.content.settings", "Device-specific settings live here.", "Hier liegen gerätespezifische Einstellungen."),
+    ("badge.default", "Default", "Standard"),
+    ("badge.secondary", "Secondary", "Sekundär"),
+    ("badge.outline", "Outline", "Umriss"),
+    ("badge.destructive", "Error", "Fehler"),
+    ("tooltip.hover", "Hover me", "Zeig auf mich"),
+    ("tooltip.text", "Tooltips explain icon-only buttons.", "Tooltips erklären Buttons ohne Text."),
+    ("dialog.open", "Open dialog", "Dialog öffnen"),
+    ("dialog.title", "Delete profile?", "Profil löschen?"),
+    ("dialog.description", "This removes the profile and all of its pages. This cannot be undone.", "Damit werden das Profil und alle Seiten entfernt. Das kann nicht rückgängig gemacht werden."),
+    ("toast.show", "Show toast", "Toast anzeigen"),
+    ("toast.show_error", "Show error toast", "Fehler-Toast anzeigen"),
+    ("toast.sample.title", "Profile saved", "Profil gespeichert"),
+    ("toast.sample.desc", "Your changes are stored automatically.", "Deine Änderungen werden automatisch gespeichert."),
+    ("toast.error.title", "Something went wrong", "Etwas ist schiefgelaufen"),
+    ("toast.error.desc", "The device did not respond.", "Das Gerät hat nicht geantwortet."),
+    ("palette.open", "Command palette", "Befehlspalette"),
+    ("palette.placeholder", "Type a command or search…", "Befehl eingeben oder suchen…"),
+    ("palette.empty", "No results found.", "Keine Ergebnisse."),
+    ("palette.group.general", "General", "Allgemein"),
+    ("cmd.toggle_theme", "Toggle dark/light theme", "Dunkles/helles Design umschalten"),
+    ("cmd.toggle_gallery", "Toggle component gallery", "Komponenten-Galerie umschalten"),
+    ("cmd.language", "Switch language", "Sprache wechseln"),
+    ("cmd.reset_device", "Reset device", "Gerät zurücksetzen"),
+    ("cmd.test_pattern", "Show test pattern on device", "Testmuster auf dem Gerät anzeigen"),
+    ("device.none", "No device", "Kein Gerät"),
+    ("profile.default", "Default", "Standard"),
+    ("profile.new", "New profile", "Neues Profil"),
+    ("profile.rename", "Rename profile", "Profil umbenennen"),
+    ("profile.delete", "Delete profile", "Profil löschen"),
+    ("page.label", "Page", "Seite"),
+    ("page.add", "Add page", "Seite hinzufügen"),
+    ("page.delete", "Delete page", "Seite löschen"),
+    ("button.save", "Save", "Speichern"),
+    ("key.copy", "Copy", "Kopieren"),
+    ("key.paste", "Paste", "Einfügen"),
+    ("key.cut", "Cut", "Ausschneiden"),
+    ("key.clear", "Clear key", "Taste leeren"),
+    ("sidebar.title", "Actions", "Aktionen"),
+    ("sidebar.no_results", "No matching actions.", "Keine passenden Aktionen."),
+    ("sidebar.drag_hint", "Drag onto a key, or double-click to assign to the selected key.", "Auf eine Taste ziehen oder doppelklicken, um sie der gewählten Taste zuzuweisen."),
+    ("inspector.none", "No key selected", "Keine Taste ausgewählt"),
+    ("inspector.none.hint", "Click a key to edit it. Right-click for more options.", "Klicke auf eine Taste, um sie zu bearbeiten. Rechtsklick für weitere Optionen."),
+    ("inspector.empty", "Empty key", "Leere Taste"),
+    ("inspector.empty.hint", "Drag an action from the sidebar onto this key, or double-click one.", "Ziehe eine Aktion aus der Seitenleiste auf diese Taste oder doppelklicke eine."),
+    ("inspector.row", "Row", "Reihe"),
+    ("inspector.col", "Column", "Spalte"),
+    ("inspector.title", "Title", "Titel"),
+    ("inspector.title.placeholder", "Shown on the key", "Wird auf der Taste angezeigt"),
+    ("inspector.colors", "Colors", "Farben"),
+    ("inspector.background", "Background", "Hintergrund"),
+    ("inspector.foreground", "Foreground", "Vordergrund"),
+    ("inspector.icon", "Icon", "Symbol"),
+    ("inspector.no_icon", "No icon", "Kein Symbol"),
+    ("category.navigation", "Navigation", "Navigation"),
+    ("category.system", "System", "System"),
+    ("category.media", "Media", "Medien"),
+    ("category.device", "Stream Deck", "Stream Deck"),
+    ("category.live", "Live keys", "Live-Tasten"),
+    ("param.page", "Page", "Seite"),
+    ("param.profile", "Profile", "Profil"),
+    ("param.profile.placeholder", "Profile name", "Profilname"),
+    ("param.path", "Program", "Programm"),
+    ("param.path.placeholder", "Path or command", "Pfad oder Befehl"),
+    ("param.url", "URL", "URL"),
+    ("param.hotkey", "Hotkey", "Tastenkürzel"),
+    ("param.text", "Text", "Text"),
+    ("param.text.placeholder", "Text to type", "Einzugebender Text"),
+    ("action.next_page", "Next page", "Nächste Seite"),
+    ("action.prev_page", "Previous page", "Vorherige Seite"),
+    ("action.goto_page", "Go to page", "Gehe zu Seite"),
+    ("action.folder", "Folder", "Ordner"),
+    ("action.switch_profile", "Switch profile", "Profil wechseln"),
+    ("action.open_app", "Open program", "Programm öffnen"),
+    ("action.open_url", "Open website", "Website öffnen"),
+    ("action.hotkey", "Hotkey", "Tastenkürzel"),
+    ("action.text", "Type text", "Text eingeben"),
+    ("action.command", "Run command", "Befehl ausführen"),
+    ("action.play_pause", "Play / Pause", "Wiedergabe / Pause"),
+    ("action.next_track", "Next track", "Nächster Titel"),
+    ("action.prev_track", "Previous track", "Vorheriger Titel"),
+    ("action.volume_up", "Volume up", "Lauter"),
+    ("action.volume_down", "Volume down", "Leiser"),
+    ("action.mute", "Mute", "Stumm"),
+    ("action.mic_mute", "Mute microphone", "Mikrofon stumm"),
+    ("action.brightness_up", "Brightness up", "Heller"),
+    ("action.brightness_down", "Brightness down", "Dunkler"),
+    ("action.clock", "Clock", "Uhr"),
+    ("action.cpu", "CPU usage", "CPU-Auslastung"),
+    ("action.ram", "Memory usage", "Arbeitsspeicher"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_unique_and_translated() {
+        let mut keys: Vec<_> = STRINGS.iter().map(|(k, _, _)| *k).collect();
+        keys.sort();
+        let n = keys.len();
+        keys.dedup();
+        assert_eq!(n, keys.len(), "duplicate i18n keys");
+        assert!(STRINGS.iter().all(|(_, en, de)| !en.is_empty() && !de.is_empty()));
+    }
+
+    #[test]
+    fn all_used_keys_exist() {
+        // Every literal key passed to tr in the source tree must be in STRINGS.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = Vec::new();
+        visit(&root, &mut |src| {
+            for (i, _) in src.match_indices("tr(\"") {
+                // Skip e.g. `push_str("…")`: the call must be a bare `tr(`.
+                if src[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let part = &src[i + 4..];
+                if let Some(end) = part.find('"') {
+                    let key = &part[..end];
+                    if !STRINGS.iter().any(|(k, _, _)| *k == key) {
+                        missing.push(key.to_owned());
+                    }
+                }
+            }
+        });
+        assert!(missing.is_empty(), "missing i18n keys: {missing:?}");
+    }
+
+    fn visit(dir: &std::path::Path, f: &mut dyn FnMut(&str)) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                visit(&p, f);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                f(&std::fs::read_to_string(&p).unwrap());
+            }
+        }
+    }
+}
