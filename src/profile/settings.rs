@@ -37,6 +37,8 @@ pub struct Settings {
     pub auto_switch: bool,
     /// Id of the profile shown last.
     pub last_profile: String,
+    /// Animations on the device (connect sweep, page wave, press feedback).
+    pub deck_animations: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             autostart: false,
             close_to_tray: true,
             auto_switch: true,
+            deck_animations: true,
             last_profile: String::new(),
         }
     }

@@ -4,6 +4,7 @@ pub mod components;
 pub mod deck;
 pub mod editor;
 pub mod gallery;
+pub mod deck_anim;
 pub mod history;
 pub mod import_ui;
 pub mod installer;
@@ -13,6 +14,7 @@ pub mod sidebar;
 pub mod titlebar;
 
 use crate::actions::{self, Effect, live::Live};
+use crate::device::Claims;
 use crate::device::{
     self as dev, DeviceCommand, DeviceEvent, DeviceHandle, DeviceInfo, KeyImage, KeyLayout,
 };
@@ -43,12 +45,39 @@ pub enum DeviceStatus {
     Error(String),
 }
 
-pub struct BismuthApp {
-    device: DeviceHandle,
+/// One device thread and what belongs to its deck.
+struct Slot {
+    handle: DeviceHandle,
     status: DeviceStatus,
     pressed: Vec<bool>,
     /// Keys with a hold action wait for release (short press) or the hold threshold.
     down_at: Vec<Option<Instant>>,
+    /// The deck's view while another device is being edited.
+    view: editor::View,
+}
+
+impl Slot {
+    fn new(claims: &Claims, ctx: &egui::Context) -> Self {
+        let ctx = ctx.clone();
+        Self {
+            handle: DeviceHandle::spawn_shared(claims.clone(), move || ctx.request_repaint()),
+            status: DeviceStatus::Searching,
+            pressed: Vec::new(),
+            down_at: Vec::new(),
+            view: Default::default(),
+        }
+    }
+    fn connected(&self) -> bool {
+        matches!(self.status, DeviceStatus::Connected(_))
+    }
+}
+
+pub struct BismuthApp {
+    /// Every connected deck, plus one thread looking for the next.
+    devices: Vec<Slot>,
+    /// The deck being edited.
+    active: usize,
+    claims: Claims,
     /// Slider value (mirrors `settings.brightness`).
     brightness: f32,
     show_gallery: bool,
@@ -62,6 +91,7 @@ pub struct BismuthApp {
     last_save: Instant,
     executor: Executor,
     live: Live,
+    plugins: crate::actions::plugins::Poller,
     focus: Receiver<String>,
     own_exe: String,
     /// Profile to return to when the focused app no longer matches an auto profile.
@@ -89,12 +119,24 @@ impl BismuthApp {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         };
-        let device = DeviceHandle::spawn(wake(&ctx));
+        let claims = Claims::default();
+        let devices = vec![Slot::new(&claims, &ctx)];
+        // Daily backup, checked once an hour.
+        let _ = std::thread::Builder::new().name("bismuth-backup".into()).spawn(|| loop {
+            crate::profile::backup::daily();
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        });
         let profiles = store::load_all();
         let autosave = Autosave::new(&profiles);
         let mut editor = editor::Editor::new(profiles, default_layout().key_count());
+        editor.fit(default_layout());
         if let Some(i) = editor.profile_by_id(&settings.last_profile) {
             editor.set_profile(i);
+        }
+        // Debug builds: preselect a key (screenshots without clicking).
+        #[cfg(debug_assertions)]
+        if let Some(k) = std::env::var("BISMUTH_SELECT").ok().and_then(|v| v.parse().ok()) {
+            editor.selected = Some(k);
         }
         let history = history::History::new(&editor.profiles, editor.profile, editor.page);
         let tray = match Tray::new(tr("tray.show"), tr("tray.quit"), wake(&ctx)) {
@@ -108,10 +150,9 @@ impl BismuthApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
         Self {
-            device,
-            status: DeviceStatus::Searching,
-            pressed: Vec::new(),
-            down_at: Vec::new(),
+            devices,
+            active: 0,
+            claims,
             brightness: settings.brightness as f32,
             show_gallery: false,
             gallery: gallery::GalleryState::default(),
@@ -124,6 +165,7 @@ impl BismuthApp {
             last_save: Instant::now(),
             executor: Executor::spawn(wake(&ctx)),
             live: Live::spawn(wake(&ctx)),
+            plugins: crate::actions::plugins::Poller::spawn(wake(&ctx)),
             focus: platform::watch_active_app(wake(&ctx)),
             own_exe: platform::own_exe_name(),
             auto_base: None,
@@ -138,78 +180,133 @@ impl BismuthApp {
         }
     }
 
+    /// Run `f` with deck `i`'s view loaded into the editor.
+    fn with_slot<R>(&mut self, i: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        if i == self.active {
+            return f(self);
+        }
+        let mut v = std::mem::take(&mut self.devices[i].view);
+        self.editor.swap_view(&mut v);
+        let r = f(self);
+        self.editor.swap_view(&mut v);
+        self.devices[i].view = v;
+        r
+    }
+
+    /// Edit another deck.
+    fn activate(&mut self, i: usize) {
+        if i == self.active || i >= self.devices.len() {
+            return;
+        }
+        let a = self.active;
+        self.editor.swap_view(&mut self.devices[a].view);
+        self.editor.swap_view(&mut self.devices[i].view);
+        self.active = i;
+        self.editor.selected = None;
+    }
+
     fn handle_device_events(&mut self, ctx: &egui::Context) {
-        for e in self.device.poll() {
-            match e {
-                DeviceEvent::Searching => self.status = DeviceStatus::Searching,
-                DeviceEvent::Busy {
-                    model_name,
-                    elgato_app_running,
-                } => {
-                    self.status = DeviceStatus::Busy {
-                        model_name,
-                        elgato_app_running,
+        for i in 0..self.devices.len() {
+            let events = self.devices[i].handle.poll();
+            if !events.is_empty() {
+                self.with_slot(i, |app| {
+                    for e in events {
+                        app.device_event(ctx, i, e);
+                    }
+                });
+            }
+        }
+        // Keep exactly one thread searching for further decks; drop idle extras.
+        let searching: Vec<usize> = (0..self.devices.len()).filter(|&i| !self.devices[i].connected()).collect();
+        if searching.is_empty() {
+            self.devices.push(Slot::new(&self.claims, ctx));
+        } else {
+            for &i in searching.iter().skip(1).rev() {
+                if i != self.active {
+                    self.devices.remove(i);
+                    if self.active > i {
+                        self.active -= 1;
                     }
                 }
-                DeviceEvent::Connected(info) => {
-                    toast(
-                        ctx,
-                        ToastKind::Success,
-                        tr("toast.connected"),
-                        format!("{} · {}", info.model_name, info.serial),
-                    );
-                    self.pressed = vec![false; info.layout.key_count()];
-                    self.down_at = vec![None; info.layout.key_count()];
-                    self.editor.fit(info.layout);
-                    self.editor.resync();
-                    self.screen_off = false;
-                    self.last_activity = Instant::now();
-                    self.device
-                        .send(DeviceCommand::SetBrightness(self.settings.brightness));
-                    self.status = DeviceStatus::Connected(info);
+            }
+        }
+        // Prefer showing a connected deck.
+        if !self.devices[self.active].connected()
+            && let Some(i) = self.devices.iter().position(Slot::connected)
+        {
+            self.activate(i);
+        }
+    }
+
+    fn device_event(&mut self, ctx: &egui::Context, i: usize, e: DeviceEvent) {
+        let slot = &mut self.devices[i];
+        match e {
+            DeviceEvent::Searching => slot.status = DeviceStatus::Searching,
+            DeviceEvent::Busy { model_name, elgato_app_running } => {
+                slot.status = DeviceStatus::Busy { model_name, elgato_app_running }
+            }
+            DeviceEvent::Connected(info) => {
+                toast(ctx, ToastKind::Success, tr("toast.connected"), format!("{} · {}", info.model_name, info.serial));
+                slot.pressed = vec![false; info.layout.key_count()];
+                slot.down_at = vec![None; info.layout.key_count()];
+                slot.handle.send(DeviceCommand::SetBrightness(self.settings.brightness));
+                slot.status = DeviceStatus::Connected(info.clone());
+                self.editor.fit(info.layout);
+                self.editor.resync();
+                self.editor.deck_anim.intro();
+                self.screen_off = false;
+                self.last_activity = Instant::now();
+            }
+            DeviceEvent::Disconnected => {
+                if slot.connected() {
+                    toast(ctx, ToastKind::Info, tr("toast.disconnected"), "");
                 }
-                DeviceEvent::Disconnected => {
-                    if matches!(self.status, DeviceStatus::Connected(_)) {
-                        toast(ctx, ToastKind::Info, tr("toast.disconnected"), "");
-                    }
-                    self.status = DeviceStatus::Searching;
-                    self.pressed.iter_mut().for_each(|p| *p = false);
+                slot.status = DeviceStatus::Searching;
+                slot.pressed.iter_mut().for_each(|p| *p = false);
+            }
+            DeviceEvent::KeyDown(k) => {
+                let k = k as usize;
+                if let Some(p) = slot.pressed.get_mut(k) {
+                    *p = true;
                 }
-                DeviceEvent::KeyDown(k) => {
-                    if let Some(p) = self.pressed.get_mut(k as usize) {
-                        *p = true;
+                self.last_activity = Instant::now();
+                if self.screen_off {
+                    // The first press only wakes the decks.
+                    self.wake_screen();
+                } else if self.editor.key(k).and_then(actions::hold).is_some() {
+                    if let Some(d) = self.devices[i].down_at.get_mut(k) {
+                        *d = Some(Instant::now());
                     }
-                    self.last_activity = Instant::now();
-                    if self.screen_off {
-                        // The first press only wakes the deck.
-                        self.wake_screen();
-                    } else if self.editor.key(k as usize).and_then(actions::hold).is_some() {
-                        if let Some(d) = self.down_at.get_mut(k as usize) {
-                            *d = Some(Instant::now());
-                        }
-                    } else {
-                        self.press(ctx, k as usize);
-                    }
+                } else {
+                    self.press(ctx, k);
                 }
-                DeviceEvent::KeyUp(k) => {
-                    if let Some(p) = self.pressed.get_mut(k as usize) {
-                        *p = false;
-                    }
-                    // Released before the hold threshold: a normal press.
-                    if self.down_at.get_mut(k as usize).and_then(Option::take).is_some() {
-                        self.press(ctx, k as usize);
-                    }
+            }
+            DeviceEvent::KeyUp(k) => {
+                let k = k as usize;
+                if let Some(p) = slot.pressed.get_mut(k) {
+                    *p = false;
                 }
-                DeviceEvent::Error(msg) => {
-                    toast(ctx, ToastKind::Error, tr("device.error"), msg.clone());
-                    self.status = DeviceStatus::Error(msg);
+                // Released before the hold threshold: a normal press.
+                if slot.down_at.get_mut(k).and_then(Option::take).is_some() {
+                    self.press(ctx, k);
                 }
+            }
+            DeviceEvent::Error(msg) => {
+                toast(ctx, ToastKind::Error, tr("device.error"), msg.clone());
+                slot.status = DeviceStatus::Error(msg);
             }
         }
     }
 
+    /// Send a command to every deck.
+    fn broadcast(&self, cmd: DeviceCommand) {
+        for d in self.devices.iter().filter(|d| d.connected()) {
+            d.handle.send(cmd.clone());
+        }
+    }
+
     fn layout(&self) -> KeyLayout {
-        match &self.status {
+        match &self.devices[self.active].status {
             DeviceStatus::Connected(info) => info.layout,
             _ => default_layout(),
         }
@@ -226,16 +323,20 @@ impl BismuthApp {
     /// Run hold actions of keys held past the threshold.
     fn check_holds(&mut self, ctx: &egui::Context) {
         let hold = Duration::from_millis(actions::HOLD_MS);
-        for k in 0..self.down_at.len() {
-            match self.down_at[k] {
-                Some(t) if t.elapsed() >= hold => {
-                    self.down_at[k] = None;
-                    if let Some(effects) = self.editor.key(k).and_then(actions::hold) {
-                        self.apply(ctx, k, effects);
+        for i in 0..self.devices.len() {
+            for k in 0..self.devices[i].down_at.len() {
+                match self.devices[i].down_at[k] {
+                    Some(t) if t.elapsed() >= hold => {
+                        self.devices[i].down_at[k] = None;
+                        self.with_slot(i, |app| {
+                            if let Some(effects) = app.editor.key(k).and_then(actions::hold) {
+                                app.apply(ctx, k, effects);
+                            }
+                        });
                     }
+                    Some(t) => ctx.request_repaint_after(hold.saturating_sub(t.elapsed())),
+                    None => {}
                 }
-                Some(t) => ctx.request_repaint_after(hold.saturating_sub(t.elapsed())),
-                None => {}
             }
         }
     }
@@ -247,14 +348,17 @@ impl BismuthApp {
             match effect {
                 Effect::FirstPage => self.editor.goto_tab(0),
                 Effect::NextProfile => {
-                    let n = self.editor.profiles.len().max(1);
+                    let vis = self.editor.visible();
+                    let at = vis.iter().position(|&p| p == self.editor.profile).unwrap_or(0);
                     self.auto_base = None;
-                    self.editor.set_profile((self.editor.profile + 1) % n);
+                    if let Some(&next) = vis.get((at + 1) % vis.len().max(1)) {
+                        self.editor.set_profile(next);
+                    }
                 }
                 Effect::SetBrightness(b) => self.set_brightness(b),
                 Effect::ScreenOff => {
                     self.screen_off = true;
-                    self.device.send(DeviceCommand::SetBrightness(0));
+                    self.broadcast(DeviceCommand::SetBrightness(0));
                 }
                 Effect::Tick | Effect::Reset => {
                     if let Some(Some(key)) = self.editor.profiles.get_mut(profile).and_then(|p| p.key_mut(page, k)) {
@@ -275,7 +379,7 @@ impl BismuthApp {
                         .editor
                         .profiles
                         .iter()
-                        .position(|p| p.name.trim().eq_ignore_ascii_case(&name))
+                        .position(|p| p.grid == self.editor.grid && p.name.trim().eq_ignore_ascii_case(&name))
                     {
                         Some(i) => {
                             self.auto_base = None;
@@ -307,19 +411,18 @@ impl BismuthApp {
         self.settings.brightness = b;
         self.brightness = b as f32;
         if !self.screen_off {
-            self.device.send(DeviceCommand::SetBrightness(b));
+            self.broadcast(DeviceCommand::SetBrightness(b));
         }
     }
 
     fn wake_screen(&mut self) {
         self.screen_off = false;
-        self.device
-            .send(DeviceCommand::SetBrightness(self.settings.brightness));
+        self.broadcast(DeviceCommand::SetBrightness(self.settings.brightness));
     }
 
     fn screensaver(&mut self, ctx: &egui::Context) {
         let mins = self.settings.screensaver_minutes;
-        if mins == 0 || !matches!(self.status, DeviceStatus::Connected(_)) {
+        if mins == 0 || !self.devices.iter().any(Slot::connected) {
             if self.screen_off {
                 self.wake_screen();
             }
@@ -329,7 +432,7 @@ impl BismuthApp {
         let idle = self.last_activity.elapsed();
         if !self.screen_off && idle >= limit {
             self.screen_off = true;
-            self.device.send(DeviceCommand::SetBrightness(0));
+            self.broadcast(DeviceCommand::SetBrightness(0));
         } else if !self.screen_off {
             ctx.request_repaint_after(limit - idle);
         }
@@ -341,11 +444,12 @@ impl BismuthApp {
             if !self.settings.auto_switch || app == self.own_exe {
                 continue;
             }
+            let grid = self.editor.grid.clone();
             let matched = self
                 .editor
                 .profiles
                 .iter()
-                .position(|p| p.apps.iter().any(|a| a.trim().eq_ignore_ascii_case(&app)));
+                .position(|p| p.grid == grid && p.apps.iter().any(|a| a.trim().eq_ignore_ascii_case(&app)));
             match matched {
                 Some(i) if i != self.editor.profile => {
                     if self.auto_base.is_none() {
@@ -686,7 +790,7 @@ impl BismuthApp {
             }
             "import" => deck::import_profile(ctx, &self.editor),
             "export" => deck::export_profile(ctx, &self.editor),
-            "reset" => self.device.send(DeviceCommand::Reset),
+            "reset" => self.devices[self.active].handle.send(DeviceCommand::Reset),
             "undo" => self.undo(false),
             "redo" => self.undo(true),
             "new_profile" => {
@@ -714,7 +818,7 @@ impl BismuthApp {
             "dup_profile" => self.editor.duplicate_profile(),
             "screen_off" => {
                 self.screen_off = true;
-                self.device.send(DeviceCommand::SetBrightness(0));
+                self.broadcast(DeviceCommand::SetBrightness(0));
             }
             "next_page" => self.editor.step_tab(1),
             "prev_page" => self.editor.step_tab(-1),
@@ -726,11 +830,12 @@ impl BismuthApp {
             ),
             "shortcuts" => self.shortcuts_open = true,
             "test_pattern" => {
-                if let DeviceStatus::Connected(info) = &self.status {
+                let slot = &self.devices[self.active];
+                if let DeviceStatus::Connected(info) = &slot.status {
                     let n = info.layout.key_count();
                     for k in 0..n {
                         let c = theme::shimmer(k as f32 / n as f32);
-                        self.device.send(DeviceCommand::SetKeyImage {
+                        slot.handle.send(DeviceCommand::SetKeyImage {
                             key: k as u8,
                             image: KeyImage::solid(info.layout.key_size, [c.r(), c.g(), c.b()]),
                         });
@@ -807,10 +912,33 @@ impl eframe::App for BismuthApp {
             self.press(ctx, k);
         }
         self.editor.live = self.live.get();
+        self.plugins.watch(self.editor.plugin_specs());
         self.screensaver(ctx);
-        let layout = self.layout();
-        if matches!(self.status, DeviceStatus::Connected(_)) {
-            self.editor.sync_device(ctx, &self.device, layout);
+        self.editor.adopt_new();
+        // Toolbar device list: connected decks, in slot order.
+        let connected: Vec<usize> = (0..self.devices.len()).filter(|&i| self.devices[i].connected()).collect();
+        if let Some(pick) = self.editor.device_pick.take()
+            && let Some(&i) = connected.get(pick)
+        {
+            self.activate(i);
+        }
+        self.editor.devices = connected
+            .iter()
+            .map(|&i| match &self.devices[i].status {
+                DeviceStatus::Connected(info) if connected.len() > 1 => format!("{} · {}", info.model_name, info.serial),
+                DeviceStatus::Connected(info) => info.model_name.to_string(),
+                _ => String::new(),
+            })
+            .collect();
+        self.editor.device = connected.iter().position(|&i| i == self.active).unwrap_or(0);
+        for i in 0..self.devices.len() {
+            let DeviceStatus::Connected(info) = &self.devices[i].status else { continue };
+            let layout = info.layout;
+            self.with_slot(i, |app| {
+                app.editor.deck_anim.enabled = app.settings.deck_animations;
+                let slot = &app.devices[i];
+                app.editor.sync_device(ctx, &slot.handle, layout, &slot.pressed);
+            });
         }
         self.save(false);
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -852,16 +980,22 @@ impl eframe::App for BismuthApp {
                 });
         } else {
             let line = egui::Stroke::new(1.0, t.border);
-            egui::Panel::right("action-sidebar")
+            // One hairline per panel, on its inner edge only (no boxes, no doubled corners).
+            let side = egui::Panel::right("action-sidebar")
                 .exact_size(300.0)
-                .frame(egui::Frame::new().fill(t.card).stroke(line))
-                .show(ui, |ui| sidebar::sidebar(ui, &mut self.editor));
-            egui::Panel::bottom("inspector")
-                .resizable(true)
-                .default_size(260.0)
-                .size_range(160.0..=480.0)
-                .frame(egui::Frame::new().fill(t.card).stroke(line))
-                .show(ui, |ui| inspector::inspector(ui, &mut self.editor, layout));
+                .frame(egui::Frame::new().fill(t.card))
+                .show(ui, |ui| sidebar::sidebar(ui, &mut self.editor))
+                .response
+                .rect;
+            ui.painter().vline(side.left(), side.y_range(), line);
+            // Sized to its content: everything visible, nothing to scroll.
+            let insp = egui::Panel::bottom("inspector")
+                .resizable(false)
+                .frame(egui::Frame::new().fill(t.card))
+                .show(ui, |ui| inspector::inspector(ui, &mut self.editor))
+                .response
+                .rect;
+            ui.painter().hline(insp.x_range(), insp.top(), line);
             let before = self.editor.profile;
             egui::CentralPanel::no_frame()
                 .frame(egui::Frame::new().fill(t.bg))
@@ -869,9 +1003,9 @@ impl eframe::App for BismuthApp {
                     if let Some(b) = deck::deck(
                         ui,
                         &mut self.editor,
-                        &self.status,
+                        &self.devices[self.active].status,
                         layout,
-                        &self.pressed,
+                        &self.devices[self.active].pressed,
                         &mut self.brightness,
                     ) {
                         self.set_brightness(b);
@@ -889,7 +1023,20 @@ impl eframe::App for BismuthApp {
         }
 
         let before = (self.settings.theme, self.settings.language);
-        settings::settings_dialog(&ctx, &mut self.settings_open, &mut self.settings);
+        if let Some(name) = settings::settings_dialog(&ctx, &mut self.settings_open, &mut self.settings) {
+            match crate::profile::backup::restore(&name) {
+                Ok(profiles) => {
+                    self.editor.profiles = profiles;
+                    let layout = self.layout();
+                    self.editor.fit(layout);
+                    let first = self.editor.visible().first().copied().unwrap_or(0);
+                    self.editor.set_profile(first);
+                    self.editor.resync();
+                    toast(&ctx, ToastKind::Success, tr("toast.restored"), name);
+                }
+                Err(e) => toast(&ctx, ToastKind::Error, tr("toast.restore_failed"), e),
+            }
+        }
         if self.settings.brightness as f32 != self.brightness {
             self.set_brightness(self.settings.brightness);
         }

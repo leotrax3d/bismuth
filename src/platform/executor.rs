@@ -29,7 +29,11 @@ impl Executor {
                         if delay > 0 {
                             std::thread::sleep(Duration::from_millis(delay.min(60_000) as u64));
                         }
-                        if let Err(e) = w.run(&task) {
+                        let result = match &task {
+                            OsTask::Plugin(spec) => crate::actions::plugins::press(spec, &wake),
+                            _ => w.run(&task),
+                        };
+                        if let Err(e) = result {
                             log::warn!("{task:?}: {e}");
                             let _ = etx.send(TaskError(e));
                             wake();
@@ -85,6 +89,11 @@ impl Worker {
             }
             OsTask::Http(r) => http(r),
             OsTask::Lock => super::lock_screen(),
+            OsTask::AppVolume(app, d) => super::audio::change_app(app, *d as f32 / 100.0),
+            OsTask::AppMute(app) => super::audio::toggle_app_mute(app),
+            OsTask::Window(max) => super::window(*max),
+            OsTask::SetVolume(p) => super::audio::set_volume(*p as f32 / 100.0),
+            OsTask::Plugin(_) => Ok(()), // handled by the executor loop
             OsTask::Sleep => super::sleep(),
             // Windows: snipping overlay (Win+Shift+S); Linux: the desktop's Print handler.
             #[cfg(windows)]
@@ -136,6 +145,10 @@ impl Worker {
             // Windows has no mic-mute key; Win+Alt+K is the system-wide call mute (Windows 11).
             #[cfg(not(all(unix, not(target_os = "macos"))))]
             MediaKey::MicMute => {
+                // Mute the default microphone itself; the call hotkey is only the fallback.
+                if super::audio::toggle_mic().is_ok() {
+                    return Ok(());
+                }
                 return self.chord(&[Key::Meta, Key::Alt], Some(Key::Unicode('k')));
             }
         };

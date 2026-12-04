@@ -1,0 +1,15 @@
+# Example Bismuth plugin: copy this folder into the plugin folder
+# (Windows: %APPDATA%\Bismuth\plugins, Linux: ~/.config/bismuth/plugins).
+name = "Coin"
+command = "python coin.py"
+
+[[actions]]
+id = "flip"
+name = "Flip a coin"
+icon = "repeat"
+
+[[actions]]
+id = "time"
+name = "Seconds"
+icon = "clock"
+poll = 1

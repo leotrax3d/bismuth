@@ -44,9 +44,22 @@ impl Widget for Select<'_> {
 
         let t_open = theme::anim(ui.ctx(), id.with("open"), open);
         if t_open > 0.0 {
+            // Stay inside the window: long lists scroll; open upwards if there is more room above.
+            let screen = ui.ctx().content_rect();
+            let full = self.options.len() as f32 * 32.0 + 8.0;
+            let below = screen.bottom() - rect.bottom() - 12.0;
+            let above = rect.top() - screen.top() - 12.0;
+            let up = below < full.min(240.0) && above > below;
+            let max_h = (if up { above } else { below }).clamp(96.0, 360.0);
+            let h = full.min(max_h);
+            let pos = if up {
+                rect.left_top() - Vec2::new(0.0, h + 4.0)
+            } else {
+                rect.left_bottom() + Vec2::new(0.0, 4.0 + (1.0 - t_open) * -4.0)
+            };
             let area = Area::new(id.with("popup"))
                 .order(Order::Foreground)
-                .fixed_pos(rect.left_bottom() + Vec2::new(0.0, 4.0 + (1.0 - t_open) * -4.0))
+                .fixed_pos(pos)
                 .show(ui.ctx(), |ui| {
                     ui.multiply_opacity(t_open);
                     Frame::new()
@@ -57,6 +70,7 @@ impl Widget for Select<'_> {
                         .shadow(ui.visuals().popup_shadow)
                         .show(ui, |ui| {
                             ui.set_width(self.width - 8.0);
+                            egui::ScrollArea::vertical().max_height(h - 8.0).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for (i, opt) in self.options.iter().enumerate() {
                                 let (r, row) = ui.allocate_exact_size(Vec2::new(self.width - 8.0, 32.0), Sense::click());
@@ -75,6 +89,7 @@ impl Widget for Select<'_> {
                                     resp.mark_changed();
                                 }
                             }
+                            });
                         });
                 });
             if open {

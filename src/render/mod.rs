@@ -20,6 +20,11 @@ pub struct KeyVisual {
     /// Draw `image` over the whole key instead of in the icon area.
     pub fill: bool,
     pub title: String,
+    /// Live chart samples (0–100, newest last); empty = no chart.
+    pub chart: Vec<u8>,
+    /// The chart covers `span` keys; this key shows part number `tile`.
+    pub tile: u8,
+    pub span: u8,
 }
 
 impl KeyVisual {
@@ -94,8 +99,81 @@ fn title_size(title: &str, max: f32) -> f32 {
     (64.0 / (n * 0.56)).clamp(7.0, max)
 }
 
+/// Samples drawn per key width.
+const CHART_STEP: usize = 8;
+
+/// A smooth area chart `span` keys wide; the viewBox picks out this key's part.
+fn chart_svg(v: &KeyVisual) -> String {
+    let span = v.span.max(1) as usize;
+    let width = 72.0 * span as f32;
+    let fg = hex(v.foreground);
+    let n = (CHART_STEP * span + 1).min(v.chart.len());
+    let data = &v.chart[v.chart.len() - n..];
+    let (top, bottom) = (24.0, 66.0);
+    let dx = width / (CHART_STEP * span) as f32;
+    // Newest sample at the right edge.
+    let pts: Vec<(f32, f32)> = data
+        .iter()
+        .enumerate()
+        .map(|(i, &y)| (width - (n - 1 - i) as f32 * dx, bottom - y as f32 / 100.0 * (bottom - top)))
+        .collect();
+    let mut line = String::new();
+    if let Some(&(x0, y0)) = pts.first() {
+        line += &format!("M{x0:.1},{y0:.1}");
+        // Catmull-Rom through the samples, as cubic Béziers.
+        for i in 0..pts.len().saturating_sub(1) {
+            let p0 = pts[i.saturating_sub(1)];
+            let (p1, p2) = (pts[i], pts[i + 1]);
+            let p3 = pts[(i + 2).min(pts.len() - 1)];
+            let c1 = (p1.0 + (p2.0 - p0.0) / 6.0, p1.1 + (p2.1 - p0.1) / 6.0);
+            let c2 = (p2.0 - (p3.0 - p1.0) / 6.0, p2.1 - (p3.1 - p1.1) / 6.0);
+            line += &format!(
+                " C{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}",
+                c1.0,
+                c1.1.clamp(top - 2.0, bottom),
+                c2.0,
+                c2.1.clamp(top - 2.0, bottom),
+                p2.0,
+                p2.1
+            );
+        }
+    }
+    let x_start = pts.first().map_or(width, |p| p.0);
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="{} 0 72 72"><rect width="{width}" height="72" fill="{}"/>"#,
+        72 * v.tile as usize,
+        hex(v.background)
+    );
+    // Faint guides at 50 % and the baseline.
+    let mid = (top + bottom) / 2.0;
+    svg += &format!(
+        r#"<path d="M0,{mid} H{width} M0,{bottom} H{width}" stroke="{fg}" stroke-opacity="0.08" stroke-width="1"/>"#
+    );
+    if !line.is_empty() {
+        svg += &format!(
+            r#"<path d="{line} L{width},{bottom} L{x_start},{bottom} Z" fill="{fg}" fill-opacity="0.16"/><path d="{line}" fill="none" stroke="{fg}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        );
+        if let Some(&(x, y)) = pts.last() {
+            svg += &format!(r#"<circle cx="{:.1}" cy="{y:.1}" r="3" fill="{fg}"/>"#, x - 3.0);
+        }
+    }
+    let title = v.title.trim();
+    if !title.is_empty() {
+        svg += &format!(
+            r#"<text x="7" y="13" font-family="Inter" font-weight="600" font-size="{:.1}" fill="{fg}" dominant-baseline="central">{}</text>"#,
+            title_size(title, 13.0).min(13.0),
+            escape(title)
+        );
+    }
+    svg += "</svg>";
+    svg
+}
+
 /// Build the SVG for a key on a 72×72 canvas.
 pub fn key_svg(v: &KeyVisual) -> String {
+    if !v.chart.is_empty() {
+        return chart_svg(v);
+    }
     let fg = hex(v.foreground);
     let mut svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72"><rect width="72" height="72" fill="{}"/>"#,
@@ -282,6 +360,20 @@ mod tests {
     }
 
     #[test]
+    fn chart_spans_keys() {
+        let v = KeyVisual {
+            chart: (0..40).map(|i| (i * 5 % 100) as u8).collect(),
+            span: 3,
+            tile: 2,
+            ..KeyVisual::blank()
+        };
+        let svg = key_svg(&v);
+        assert!(svg.contains(r#"viewBox="144 0 72 72""#));
+        let img = render_key(&v, 72);
+        assert!(img.pixels().filter(|p| p.0[0] > 128).count() > 30);
+    }
+
+    #[test]
     fn draws_png_images() {
         let path = std::env::temp_dir().join(format!("bismuth-img-{}.png", std::process::id()));
         image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]))
@@ -295,5 +387,23 @@ mod tests {
         assert_eq!(img.get_pixel(36, 36).0, [255, 0, 0]);
         assert_eq!(img.get_pixel(1, 1).0, [0, 0, 0]);
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod preview {
+    use super::*;
+
+    /// Writes a 3-key chart strip to the temp folder (run with `--ignored`).
+    #[test]
+    #[ignore]
+    fn chart_preview() {
+        let data: Vec<u8> = (0..40).map(|i| (50.0 + 30.0 * (i as f32 * 0.45).sin() + 10.0 * (i as f32 * 1.3).cos()) as u8).collect();
+        let mut strip = RgbImage::new(3 * 144 + 2 * 12, 144);
+        for t in 0..3u8 {
+            let v = KeyVisual { background: [24, 24, 27], chart: data.clone(), span: 3, tile: t, title: if t == 0 { "CPU 42%".into() } else { String::new() }, ..KeyVisual::blank() };
+            image::imageops::overlay(&mut strip, &render_key(&v, 144), t as i64 * 156, 0);
+        }
+        strip.save(std::env::temp_dir().join("bismuth-chart.png")).unwrap();
     }
 }

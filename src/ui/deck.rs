@@ -92,42 +92,61 @@ fn toolbar(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         // Device selector (one entry per connected device; MK.2 only for now).
-        let dev_label = match status {
-            DeviceStatus::Connected(info) => info.model_name.to_string(),
-            DeviceStatus::Busy { model_name, .. } => {
-                format!("{model_name} · {}", tr("device.busy"))
-            }
+        let fallback = match status {
+            DeviceStatus::Busy { model_name, .. } => format!("{model_name} · {}", tr("device.busy")),
             _ => tr("device.none").to_owned(),
         };
-        let mut dev = 0;
-        let r = ui.add(Select::new("device-select", &mut dev, &[dev_label.as_str()]).width(200.0));
+        let labels: Vec<&str> = if ed.devices.is_empty() {
+            vec![fallback.as_str()]
+        } else {
+            ed.devices.iter().map(String::as_str).collect()
+        };
+        let mut dev = ed.device.min(labels.len() - 1);
+        let r = ui.add(Select::new("device-select", &mut dev, &labels).width(200.0));
+        if r.changed() && !ed.devices.is_empty() {
+            ed.device_pick = Some(dev);
+        }
         if let DeviceStatus::Connected(info) = status {
             tooltip(r, &format!("{} {}", tr("device.serial"), info.serial));
         }
 
-        let names: Vec<&str> = ed.profiles.iter().map(|p| p.name.as_str()).collect();
-        let mut sel = ed.profile;
-        if ui
-            .add(Select::new("profile-select", &mut sel, &names).width(180.0))
-            .changed()
-        {
-            ed.set_profile(sel);
+        // Only profiles for this deck's grid.
+        let vis = ed.visible();
+        let names: Vec<&str> = vis.iter().map(|&i| ed.profiles[i].name.as_str()).collect();
+        let mut sel = vis.iter().position(|&i| i == ed.profile).unwrap_or(0);
+        if !names.is_empty() && ui.add(Select::new("profile-select", &mut sel, &names).width(180.0)).changed() {
+            ed.set_profile(vis[sel]);
         }
-        if tooltip(
+        let plus = tooltip(
             ui.add(
                 Button::icon_only(icons::PLUS)
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Icon),
             ),
             tr("profile.new"),
-        )
-        .clicked()
-        {
-            let n = ed.current().pages[0].keys.len();
-            let name = format!("{} {}", tr("profile.default"), ed.profiles.len() + 1);
-            ed.profiles.push(Profile::new(name, n));
-            ed.set_profile(ed.profiles.len() - 1);
-        }
+        );
+        egui::Popup::menu(&plus).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut made = None;
+            if menu_item(ui, icons::PLUS, tr("profile.empty"), true) {
+                let n = ed.current().pages[0].keys.len();
+                let name = format!("{} {}", tr("profile.default"), ed.profiles.len() + 1);
+                made = Some(Profile::new(name, n));
+            }
+            separator(ui);
+            for t in crate::profile::templates::Template::ALL {
+                if menu_item(ui, icons::LAYOUT_TEMPLATE, t.name(), true) {
+                    let cols = ed.cols();
+                    let rows = ed.current().pages[0].keys.len() / cols.max(1);
+                    made = Some(crate::profile::templates::build(t, rows, cols));
+                }
+            }
+            if let Some(mut p) = made {
+                p.grid = ed.grid.clone();
+                ed.profiles.push(p);
+                ed.set_profile(ed.profiles.len() - 1);
+            }
+        });
         if tooltip(
             ui.add(
                 Button::icon_only(icons::PENCIL)
@@ -165,21 +184,24 @@ fn toolbar(
                 ed.elgato_request = true;
             }
             separator(ui);
-            if menu_item(ui, icons::TRASH_2, tr("profile.delete"), ed.profiles.len() > 1) {
+            if menu_item(ui, icons::TRASH_2, tr("profile.delete"), ed.visible().len() > 1) {
                 ed.profiles.remove(ed.profile);
-                ed.set_profile(ed.profile.saturating_sub(1));
+                let first = ed.visible()[0];
+                ed.set_profile(first);
             }
         });
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // Plain status text; color only when something is wrong.
-            let (label, color) = match status {
-                DeviceStatus::Connected(_) => (tr("device.connected"), t.muted_fg),
-                DeviceStatus::Busy { .. } => (tr("device.busy"), t.destructive),
-                DeviceStatus::Error(_) => (tr("device.error"), t.destructive),
-                DeviceStatus::Searching => (tr("device.disconnected"), t.muted_fg),
+            // Status only when something needs attention; a connected deck says nothing.
+            let problem = match status {
+                DeviceStatus::Connected(_) => None,
+                DeviceStatus::Busy { .. } => Some((tr("device.busy"), t.destructive)),
+                DeviceStatus::Error(_) => Some((tr("device.error"), t.destructive)),
+                DeviceStatus::Searching => Some((tr("device.disconnected"), t.muted_fg)),
             };
-            text(ui, label, 13.0, fonts::Weight::Regular, color);
+            if let Some((label, color)) = problem {
+                text(ui, label, 13.0, fonts::Weight::Regular, color);
+            }
             if matches!(status, DeviceStatus::Connected(_)) {
                 // Brightness: compact button with a popover slider.
                 let sun = tooltip(
@@ -317,7 +339,20 @@ fn key_grid(
         }
         context_menu(&resp, ed, idx);
 
-        // Paint: pressed keys sink slightly and shimmer (live feedback from the device).
+        // Page change: keys settle in a left-to-right wave (like the device).
+        // New content on a key pops in.
+        let view = (ed.profile, ed.page);
+        let wave = theme::transition(&ctx, egui::Id::unique(("deck-wave", idx)), view, c as f32 * 0.012 + r as f32 * 0.006, 0.15);
+        let content = cfg.as_ref().map(|k| (k.action.clone(), k.icon.clone(), k.image.clone()));
+        let pop = theme::transition(&ctx, egui::Id::unique(("deck-pop", idx, view)), content, 0.0, 0.12);
+        let appear = wave.min(pop);
+        let kr = Rect::from_center_size(
+            kr.center() + Vec2::new(0.0, (1.0 - wave) * 2.0),
+            kr.size() * (0.98 + 0.02 * appear),
+        );
+        let fade = 0.7 + 0.3 * wave;
+
+        // Paint: pressed keys sink slightly (live feedback from the device); hovered keys lift.
         let down = pressed.get(idx).copied().unwrap_or(false);
         let k = theme::anim(&ctx, egui::Id::unique(("deck-key-down", idx)), down);
         let hov = theme::anim(
@@ -325,16 +360,18 @@ fn key_grid(
             egui::Id::unique(("deck-key-hover", idx)),
             resp.hovered() || hovering_drop,
         );
-        let kr = kr.shrink(3.0 * k);
+        let kr = kr.shrink(1.5 * k).expand(0.5 * hov * (1.0 - k));
         let being_dragged = resp.dragged() && egui::DragAndDrop::has_any_payload(&ctx);
         let painter = ui.painter();
+        // Keys under a wide chart show their part of it.
+        let covered = cfg.is_none() && ed.chart_owner(idx).is_some();
         match &cfg {
-            Some(_) => {
-                let tex = ed.images.get(&ctx, &ed.visual(idx), layout.key_size).0.id();
+            _ if cfg.is_some() || covered => {
+                let tex = ed.images.get(&ctx, &ed.visual(idx), super::editor::screen_px(&ctx, key + 3.0)).0.id();
                 let tint = if being_dragged {
                     egui::Color32::from_white_alpha(90)
                 } else {
-                    egui::Color32::WHITE
+                    egui::Color32::WHITE.gamma_multiply(fade)
                 };
                 egui::Image::new((tex, kr.size()))
                     .corner_radius(radius)
@@ -347,7 +384,7 @@ fn key_grid(
                     StrokeKind::Inside,
                 );
             }
-            None => {
+            _ => {
                 painter.rect(
                     kr,
                     radius,
@@ -547,7 +584,7 @@ fn rename_dialog(ctx: &egui::Context, ed: &mut Editor) {
                     .id_salt("apps-input"),
             );
             ui.add_space(16.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            footer(ui, |ui| {
                 if ui.add(Button::new(tr("button.save"))).clicked() || enter {
                     apply = true;
                     *open = false;

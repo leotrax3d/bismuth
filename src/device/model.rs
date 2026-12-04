@@ -22,6 +22,10 @@ impl KeyLayout {
     pub fn key_count(&self) -> usize {
         self.rows as usize * self.cols as usize
     }
+    /// Grid id stored in profiles, e.g. `3x5`.
+    pub fn grid(&self) -> String {
+        format!("{}x{}", self.rows, self.cols)
+    }
     /// (row, col) of a key index (left-to-right, top-to-bottom).
     pub fn position(&self, key: u8) -> (u8, u8) {
         (key / self.cols, key % self.cols)

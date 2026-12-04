@@ -6,6 +6,7 @@
 
 pub mod hotkey;
 pub mod live;
+pub mod plugins;
 
 use crate::i18n::tr;
 use crate::profile::{KeyConfig, Step};
@@ -84,6 +85,8 @@ pub enum Param {
     Sound,
     Percent,
     Request,
+    App,
+    Plugin,
     Duration,
 }
 
@@ -100,6 +103,8 @@ impl Param {
             Param::Sound => tr("param.sound"),
             Param::Percent => tr("param.percent"),
             Param::Request => tr("param.request"),
+            Param::App => tr("param.app"),
+            Param::Plugin => tr("param.plugin"),
             Param::Duration => tr("param.duration"),
         }
     }
@@ -114,6 +119,8 @@ impl Param {
             Param::Command => tr("param.command.placeholder"),
             Param::Sound => tr("param.sound.placeholder"),
             Param::Percent => "50",
+            Param::App => "Spotify",
+            Param::Plugin => "weather/temp Berlin",
             Param::Request => "POST https://… {\"on\":true}",
             Param::Duration => "5:00",
         }
@@ -297,6 +304,10 @@ pub const CATALOG: &[ActionDef] = &[
         icons::MIC_OFF,
         None,
     ),
+    def("media.vol_set", Category::Media, "action.vol_set", icons::VOLUME_2, Some(Param::Percent)),
+    def("audio.app_up", Category::Media, "action.app_up", icons::VOLUME_2, Some(Param::App)),
+    def("audio.app_down", Category::Media, "action.app_down", icons::VOLUME_1, Some(Param::App)),
+    def("audio.app_mute", Category::Media, "action.app_mute", icons::VOLUME_X, Some(Param::App)),
     def(
         MULTI,
         Category::Multi,
@@ -357,9 +368,18 @@ pub const CATALOG: &[ActionDef] = &[
         None,
     ),
     def("live.date", Category::Live, "action.date", icons::CALENDAR, None),
+    def("live.disk", Category::Live, "action.disk", icons::HARD_DRIVE, None),
+    def("live.net_down", Category::Live, "action.net_down", icons::DOWNLOAD, None),
+    def("live.net_up", Category::Live, "action.net_up", icons::UPLOAD, None),
+    def("live.camera", Category::Live, "action.camera", icons::VIDEO, None),
+    def("live.uptime", Category::Live, "action.uptime", icons::CLOCK_ARROW_UP, None),
     def(COUNTER, Category::Live, "action.counter", icons::HASH, None),
     def(STOPWATCH, Category::Live, "action.stopwatch", icons::TIMER, None),
     def(COUNTDOWN, Category::Live, "action.countdown", icons::HOURGLASS, Some(Param::Duration)),
+    def("sys.open_folder", Category::System, "action.open_folder", icons::FOLDER_OPEN, Some(Param::Path)),
+    def("win.minimize", Category::System, "action.win_min", icons::MINIMIZE, None),
+    def("win.maximize", Category::System, "action.win_max", icons::MAXIMIZE, None),
+    def("plugin.run", Category::System, "action.plugin", icons::PUZZLE, Some(Param::Plugin)),
     def(PLACEHOLDER, Category::System, "action.placeholder", icons::SQUARE_DASHED, None),
 ];
 
@@ -402,6 +422,14 @@ pub enum OsTask {
     Screenshot,
     Lock,
     Sleep,
+    /// App name, change in percent points.
+    AppVolume(String, i8),
+    AppMute(String),
+    /// `plugin/action [param]`
+    Plugin(String),
+    /// true = maximize / restore, false = minimize.
+    Window(bool),
+    SetVolume(u8),
 }
 
 /// What a key press asks the app to do.
@@ -512,6 +540,14 @@ fn os_task(id: &str, param: &str) -> Option<OsTask> {
         "media.vol_down" => Some(OsTask::Media(MediaKey::VolumeDown)),
         "media.mute" => Some(OsTask::Media(MediaKey::Mute)),
         "media.mic_mute" => Some(OsTask::Media(MediaKey::MicMute)),
+        "audio.app_up" => need(|a| OsTask::AppVolume(a, 5)),
+        "audio.app_down" => need(|a| OsTask::AppVolume(a, -5)),
+        "audio.app_mute" => need(OsTask::AppMute),
+        "plugin.run" => need(OsTask::Plugin),
+        "sys.open_folder" => need(OsTask::OpenUrl),
+        "win.minimize" => Some(OsTask::Window(false)),
+        "win.maximize" => Some(OsTask::Window(true)),
+        "media.vol_set" => param.trim_end_matches('%').trim().parse::<u8>().ok().map(|p| OsTask::SetVolume(p.min(100))),
         _ => None,
     }
 }

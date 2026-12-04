@@ -6,7 +6,7 @@ use crate::device::KeyLayout;
 use crate::i18n::tr;
 use crate::import::{self, Entry, Found, Report};
 use crate::theme::{self, fonts, icons};
-use eframe::egui::{self, Align, Layout, Ui};
+use eframe::egui::{self, Ui};
 
 #[derive(Default)]
 pub struct ImportUi {
@@ -53,7 +53,7 @@ impl ImportUi {
                 }
             });
             ui.add_space(16.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            footer(ui, |ui| {
                 let n = self.checked.iter().filter(|c| **c).count();
                 if ui.add(Button::new(&format!("{} ({n})", tr("import.go"))).icon(icons::DOWNLOAD).enabled(n > 0)).clicked() {
                     go = true;
@@ -85,7 +85,7 @@ impl ImportUi {
         Dialog::new("elgato-report", tr("import.report")).description(tr("import.report.description")).width(560.0).show(ctx, &mut open, |ui, open| {
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| report_body(ui, &self.report));
             ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            footer(ui, |ui| {
                 if ui.add(Button::new(tr("button.done"))).clicked() {
                     *open = false;
                 }

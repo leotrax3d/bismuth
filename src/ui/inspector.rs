@@ -3,7 +3,6 @@
 use super::components::*;
 use super::editor::{Editor, FileTarget};
 use crate::actions::{self, Param};
-use crate::device::KeyLayout;
 use crate::i18n::tr;
 use crate::profile::{KeyConfig, Step};
 use crate::theme::{self, fonts, icons};
@@ -76,13 +75,16 @@ struct Requests {
     duplicate: bool,
 }
 
-pub fn inspector(ui: &mut Ui, ed: &mut Editor, layout: KeyLayout) {
+pub fn inspector(ui: &mut Ui, ed: &mut Editor) {
     let t = theme::current(ui.ctx());
     let ctx = ui.ctx().clone();
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(24, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // Content fades and slides in when the selection changes.
+            let p = theme::transition(&ctx, egui::Id::unique("inspector-in"), (ed.selected, ed.page, ed.profile), 0.0, 0.12);
+            ui.multiply_opacity(0.6 + 0.4 * p);
             let Some(idx) = ed.selected else {
                 empty(ui, tr("inspector.none"));
                 return;
@@ -92,61 +94,68 @@ pub fn inspector(ui: &mut Ui, ed: &mut Editor, layout: KeyLayout) {
                 return;
             };
             let def = actions::find(&cfg.action);
-            let (r, c) = layout.position(idx as u8);
             let mut req = Requests::default();
             let visual = ed.visual(idx);
             let (profile_id, page_id) = (ed.current().id.clone(), ed.current().pages[ed.page].id);
 
-            egui::ScrollArea::vertical()
-                .id_salt("inspector-scroll")
-                .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 24.0;
-                        // Preview: exactly the image the device shows.
-                        let tex = ed.images.get(&ctx, &visual, layout.key_size).0.id();
-                        let (pr, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
-                        egui::Image::new((tex, pr.size()))
-                            .corner_radius(14.0)
-                            .paint_at(ui, pr);
-                        ui.painter().rect_stroke(
-                            pr,
-                            14.0,
-                            Stroke::new(1.0, t.border),
-                            StrokeKind::Inside,
-                        );
-
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                if let Some(d) = def {
-                                    icon(ui, d.icon, 16.0, t.fg);
-                                }
-                                text(
-                                    ui,
-                                    def.map_or(cfg.action.as_str(), |d| d.name()),
-                                    16.0,
-                                    fonts::Weight::SemiBold,
-                                    t.fg,
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let ghost = |ic| Button::icon_only(ic).variant(ButtonVariant::Ghost).size(ButtonSize::Icon);
-                                    if tooltip(ui.add(ghost(icons::TRASH_2)), tr("key.clear")).clicked() {
-                                        req.clear = true;
-                                    }
-                                    if tooltip(ui.add(ghost(icons::COPY_PLUS)), tr("key.duplicate")).clicked() {
-                                        req.duplicate = true;
-                                    }
-                                    if tooltip(ui.add(ghost(icons::PLAY)), tr("key.run")).clicked() {
-                                        req.run = true;
-                                    }
-                                    muted(ui, &format!("{}·{}", r + 1, c + 1));
-                                });
-                            });
-                            ui.add_space(12.0);
-                            let Some(k) = ed.selected_mut() else { return };
-                            fields(ui, k, def, &mut req);
-                        });
-                    });
+            // Header: what the key does, where it is, and its commands.
+            ui.horizontal(|ui| {
+                ui.set_height(32.0);
+                if let Some(d) = def {
+                    icon(ui, d.icon, 16.0, t.muted_fg);
+                }
+                text(ui, def.map_or(cfg.action.as_str(), |d| d.name()), 15.0, fonts::Weight::SemiBold, t.fg);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let ghost = |ic| Button::icon_only(ic).variant(ButtonVariant::Ghost).size(ButtonSize::Icon);
+                    if tooltip(ui.add(ghost(icons::TRASH_2)), tr("key.clear")).clicked() {
+                        req.clear = true;
+                    }
+                    if tooltip(ui.add(ghost(icons::COPY_PLUS)), tr("key.duplicate")).clicked() {
+                        req.duplicate = true;
+                    }
+                    if tooltip(ui.add(ghost(icons::PLAY)), tr("key.run")).clicked() {
+                        req.run = true;
+                    }
                 });
+            });
+            ui.add_space(12.0);
+
+            {
+                {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 32.0;
+                        // Preview: exactly the image the device shows.
+                        let tex = ed.images.get(&ctx, &visual, super::editor::screen_px(&ctx, 88.0)).0.id();
+                        let (pr, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
+                        egui::Image::new((tex, pr.size())).corner_radius(12.0).paint_at(ui, pr);
+                        ui.painter().rect_stroke(pr, 12.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
+
+                        let Some(k) = ed.selected_mut() else { return };
+                        // Two columns side by side when there is room, stacked otherwise.
+                        let wide = ui.available_width() >= 560.0;
+                        let col = if wide { (ui.available_width() - 32.0) / 2.0 } else { ui.available_width() };
+                        let mut both = |ui: &mut Ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(col.min(440.0));
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                section(ui, tr("inspector.section.look"));
+                                fields(ui, k, def, &mut req, true);
+                            });
+                            ui.vertical(|ui| {
+                                ui.set_width(col.min(560.0));
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                section(ui, tr("inspector.section.action"));
+                                fields(ui, k, def, &mut req, false);
+                            });
+                        };
+                        if wide {
+                            ui.horizontal_top(|ui| both(ui));
+                        } else {
+                            ui.vertical(|ui| both(ui));
+                        }
+                    });
+                }
+            }
 
             if req.clear {
                 ed.set_key(idx, None);
@@ -206,13 +215,16 @@ fn fields(
     k: &mut KeyConfig,
     def: Option<&'static actions::ActionDef>,
     req: &mut Requests,
+    look: bool,
 ) {
     let toggle = k.action == actions::TOGGLE;
-    egui::Grid::new("inspector-fields")
+    let w = (ui.available_width() - 104.0).clamp(160.0, 320.0);
+    egui::Grid::new(("inspector-fields", look))
         .num_columns(2)
         .spacing([16.0, 10.0])
-        .min_col_width(96.0)
+        .min_col_width(88.0)
         .show(ui, |ui| {
+            if look {
             muted(
                 ui,
                 if toggle {
@@ -224,7 +236,7 @@ fn fields(
             ui.add(
                 Input::new(&mut k.title)
                     .placeholder(tr("inspector.title.placeholder"))
-                    .width(280.0)
+                    .width(w)
                     .id_salt("insp-title"),
             );
             ui.end_row();
@@ -234,19 +246,24 @@ fn fields(
                 ui.add(
                     Input::new(&mut k.alt_title)
                         .placeholder(tr("inspector.title.placeholder"))
-                        .width(280.0)
+                        .width(w)
                         .id_salt("insp-alt-title"),
                 );
                 ui.end_row();
             }
+            }
 
+            if !look {
+            if k.action == "plugin.run" {
+                plugin_row(ui, k);
+            }
             if let Some(p) = def.and_then(|d| d.param) {
                 muted(ui, p.label());
                 ui.horizontal(|ui| {
                     ui.add(
                         Input::new(&mut k.param)
                             .placeholder(p.placeholder())
-                            .width(280.0)
+                            .width(w)
                             .id_salt("insp-param"),
                     );
                     if p.is_file()
@@ -315,10 +332,28 @@ fn fields(
                 ui.end_row();
             }
 
+            if actions::live::has_chart(&k.action) {
+                muted(ui, tr("inspector.chart"));
+                ui.horizontal(|ui| {
+                    ui.add(Switch::new(&mut k.chart));
+                    if k.chart {
+                        let labels: Vec<String> = (1..=8).map(|n| format!("{n} {}", tr("inspector.chart_keys"))).collect();
+                        let names: Vec<&str> = labels.iter().map(String::as_str).collect();
+                        let mut sel = (k.span.max(1) as usize - 1).min(7);
+                        if ui.add(Select::new("chart-span", &mut sel, &names).width(140.0)).changed() {
+                            k.span = sel as u8 + 1;
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+
             if k.action != actions::BACK && k.folder_id().is_none() {
                 muted(ui, tr("inspector.hold"));
                 hold_row(ui, k);
                 ui.end_row();
+            }
+            return;
             }
 
             muted(ui, tr("inspector.colors"));
@@ -376,7 +411,7 @@ fn hold_row(ui: &mut Ui, k: &mut KeyConfig) {
     let step = k.hold.get_or_insert_with(Step::default);
     let mut sel = choices.iter().position(|a| a.id == step.action).map_or(0, |p| p + 1);
     ui.horizontal(|ui| {
-        if ui.add(Select::new("hold-action", &mut sel, &names).width(200.0)).changed() {
+        if ui.add(Select::new("hold-action", &mut sel, &names).width((ui.available_width() - 8.0).clamp(120.0, 200.0))).changed() {
             step.action = if sel == 0 { String::new() } else { choices[sel - 1].id.to_owned() };
             step.param.clear();
         }
@@ -517,6 +552,12 @@ fn steps(ui: &mut Ui, steps: &mut Vec<Step>, toggle: bool, req: &mut Requests) {
     }
 }
 
+fn section(ui: &mut Ui, title: &str) {
+    let t = theme::current(ui.ctx());
+    text(ui, title, 12.0, fonts::Weight::Medium, t.muted_fg);
+    ui.add_space(8.0);
+}
+
 fn empty(ui: &mut Ui, msg: &str) {
     ui.add_space(4.0);
     muted(ui, msg);
@@ -524,11 +565,7 @@ fn empty(ui: &mut Ui, msg: &str) {
 
 /// Button showing the current icon; opens a grid to pick another. True when picked.
 fn icon_picker(ui: &mut Ui, id: &str, current: &mut String) -> bool {
-    let shown: &'static str = icons::ALL
-        .iter()
-        .map(|(_, g)| *g)
-        .find(|g| *g == current.as_str())
-        .unwrap_or(icons::SQUARE_DASHED);
+    let shown: &'static str = icons::glyph(current).unwrap_or(icons::SQUARE_DASHED);
     let resp = ui.push_id(id, |ui| {
         ui.add(Button::icon_only(shown).variant(ButtonVariant::Outline).size(ButtonSize::Icon))
     }).inner;
@@ -546,13 +583,24 @@ fn icon_grid(ui: &mut Ui, id: &str, current: &mut String) -> bool {
     let t = theme::current(ui.ctx());
     let mut picked = false;
     ui.push_id(id, |ui| {
+        let qid = ui.scope_id().with("icon-search");
+        let mut query: String = ui.ctx().data(|d| d.get_temp(qid)).unwrap_or_default();
+        ui.add(Input::new(&mut query).placeholder(tr("inspector.icon_search")).icon(icons::SEARCH).width(10.0 * 32.0 - 4.0).id_salt("icon-search"));
+        ui.ctx().data_mut(|d| d.insert_temp(qid, query.clone()));
+        ui.add_space(6.0);
+        let list: Vec<&'static str> = if query.trim().is_empty() {
+            std::iter::once("").chain(ICON_CHOICES.iter().copied()).collect()
+        } else {
+            icons::search(&query, 120)
+        };
+        if list.is_empty() {
+            muted(ui, tr("inspector.icon_none"));
+        }
+        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
             ui.set_max_width(10.0 * 32.0);
-            for (i, ic) in std::iter::once("")
-                .chain(ICON_CHOICES.iter().copied())
-                .enumerate()
-            {
+            for ic in list {
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                 let active = current.as_str() == ic;
                 let h = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered());
@@ -585,7 +633,7 @@ fn icon_grid(ui: &mut Ui, id: &str, current: &mut String) -> bool {
                         t.fg,
                     );
                 }
-                let resp = if i == 0 {
+                let resp = if ic.is_empty() {
                     tooltip(resp, tr("inspector.no_icon"))
                 } else {
                     resp
@@ -596,6 +644,47 @@ fn icon_grid(ui: &mut Ui, id: &str, current: &mut String) -> bool {
                 }
             }
         });
+        });
     });
     picked
+}
+
+/// Pick one of the installed plugin actions (fills the parameter).
+fn plugin_row(ui: &mut Ui, k: &mut KeyConfig) {
+    let plugins = actions::plugins::cached();
+    let mut specs: Vec<(String, String, String)> = Vec::new();
+    for p in &plugins {
+        for a in &p.manifest.actions {
+            specs.push((format!("{}/{}", p.id, a.id), format!("{} · {}", p.manifest.name, a.name), a.icon.clone()));
+        }
+    }
+    muted(ui, tr("action.plugin"));
+    if specs.is_empty() {
+        ui.vertical(|ui| {
+            muted(ui, tr("plugin.none"));
+            if ui
+                .add(Button::new(tr("plugin.open_folder")).icon(icons::FOLDER_OPEN).variant(ButtonVariant::Outline).size(ButtonSize::Sm))
+                .clicked()
+            {
+                let d = actions::plugins::dir();
+                let _ = std::fs::create_dir_all(&d);
+                let _ = crate::platform::open_url(&d.to_string_lossy());
+            }
+        });
+        ui.end_row();
+        return;
+    }
+    let names: Vec<&str> = specs.iter().map(|s| s.1.as_str()).collect();
+    let current = actions::plugins::parse(&k.param).map(|(p, a, _)| format!("{p}/{a}"));
+    let mut sel = current.and_then(|c| specs.iter().position(|s| s.0 == c)).unwrap_or(usize::MAX);
+    let mut shown = sel.min(specs.len() - 1);
+    if ui.add(Select::new("plugin-action", &mut shown, &names).width(220.0)).changed() {
+        sel = shown;
+        let rest = actions::plugins::parse(&k.param).map(|(_, _, r)| r.to_owned()).unwrap_or_default();
+        k.param = if rest.is_empty() { specs[sel].0.clone() } else { format!("{} {rest}", specs[sel].0) };
+        if let Some(icon) = crate::theme::icons::all_named().iter().find(|(n, _)| *n == specs[sel].2) {
+            k.icon = icon.1.to_owned();
+        }
+    }
+    ui.end_row();
 }

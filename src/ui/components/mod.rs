@@ -66,6 +66,17 @@ pub fn muted(ui: &mut Ui, s: &str) -> Response {
     text(ui, s, 14.0, fonts::Weight::Regular, t.muted_fg)
 }
 
+/// Right-aligned button row of a dialog. One row high: a plain right-to-left layout
+/// would take all remaining height and stretch the dialog to the window size.
+pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 36.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        add,
+    )
+    .inner
+}
+
 /// A 1 px horizontal separator in the border color.
 pub fn separator(ui: &mut Ui) {
     let t = theme::current(ui.ctx());

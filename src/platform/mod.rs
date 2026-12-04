@@ -1,5 +1,6 @@
 //! OS specific helpers: launching things, the active window, autostart, tray, app icons.
 
+pub mod audio;
 pub mod executor;
 pub mod install;
 pub mod tray;
@@ -55,6 +56,37 @@ pub fn lock_screen() -> Result<(), String> {
     return os::run_command("rundll32.exe user32.dll,LockWorkStation");
     #[cfg(not(windows))]
     return os::run_command("loginctl lock-session || xdg-screensaver lock");
+}
+
+/// Minimize or (un)maximize the foreground window.
+pub fn window(maximize: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsZoomed, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, ShowWindow};
+        unsafe {
+            let h = GetForegroundWindow();
+            if h.is_null() {
+                return Err("no window".into());
+            }
+            let cmd = if !maximize {
+                SW_MINIMIZE
+            } else if IsZoomed(h) != 0 {
+                SW_RESTORE
+            } else {
+                SW_MAXIMIZE
+            };
+            ShowWindow(h, cmd);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        os::run_command(if maximize {
+            "wmctrl -r :ACTIVE: -b toggle,maximized_vert,maximized_horz"
+        } else {
+            "xdotool getactivewindow windowminimize"
+        })
+    }
 }
 
 pub fn sleep() -> Result<(), String> {

@@ -46,6 +46,13 @@ impl KeyImages {
     }
 }
 
+/// Pixel size for showing a key `points` wide on screen: sharp at any display
+/// scale, rounded so small layout changes reuse the cached image.
+pub fn screen_px(ctx: &egui::Context, points: f32) -> u32 {
+    let px = (points * ctx.pixels_per_point()).ceil() as u32;
+    px.div_ceil(16) * 16
+}
+
 /// Where a picked file goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileTarget {
@@ -145,6 +152,26 @@ pub struct Editor {
     stack: Vec<usize>,
     /// Image hash currently on each device key.
     synced: Vec<Option<u64>>,
+    pub deck_anim: super::deck_anim::DeckAnim,
+    /// Grid of the device being edited; only profiles for it are shown.
+    pub grid: String,
+    /// Connected decks (labels) and which one is edited; filled by the app each frame.
+    pub devices: Vec<String>,
+    pub device: usize,
+    /// A different deck was picked in the toolbar.
+    pub device_pick: Option<usize>,
+}
+
+/// What one device shows: its profile, page and folder path, plus device-side state.
+/// The editor works on one view at a time; the others wait in their device slot.
+#[derive(Default)]
+pub struct View {
+    profile: usize,
+    page: usize,
+    stack: Vec<usize>,
+    grid: String,
+    synced: Vec<Option<u64>>,
+    deck_anim: super::deck_anim::DeckAnim,
 }
 
 impl Editor {
@@ -172,8 +199,16 @@ impl Editor {
             elgato_request: false,
             stack: Vec::new(),
             synced: Vec::new(),
+            deck_anim: Default::default(),
+            grid: String::new(),
+            devices: Vec::new(),
+            device: 0,
+            device_pick: None,
         };
-        ed.fit_count(key_count);
+        // Only unbound profiles take the start size; bound ones keep their own grid.
+        for p in ed.profiles.iter_mut().filter(|p| p.grid.is_empty()) {
+            p.fit(key_count);
+        }
         ed
     }
 
@@ -258,9 +293,28 @@ impl Editor {
         self.current_mut().key_mut(page, idx)?.as_mut()
     }
 
-    fn fit_count(&mut self, n: usize) {
+    /// Show the profiles for `layout`'s grid. Profiles of other grids keep their keys;
+    /// unbound ones are adopted; a grid without profiles gets a default one.
+    pub fn fit(&mut self, layout: KeyLayout) {
+        let grid = layout.grid();
+        let n = layout.key_count();
         for p in &mut self.profiles {
-            p.fit(n);
+            if p.grid.is_empty() {
+                p.grid = grid.clone();
+            }
+            if p.grid == grid {
+                p.fit(n);
+            }
+        }
+        if !self.profiles.iter().any(|p| p.grid == grid) {
+            let mut p = Profile::new(tr("profile.default"), n);
+            p.grid = grid.clone();
+            self.profiles.push(p);
+        }
+        self.grid = grid;
+        if self.current().grid != self.grid {
+            let first = self.visible()[0];
+            self.set_profile(first);
         }
         if self.selected.is_some_and(|s| s >= n) {
             self.selected = None;
@@ -268,9 +322,39 @@ impl Editor {
         self.page = self.page.min(self.current().pages.len() - 1);
     }
 
-    /// Make every profile match the device layout and keep indices valid.
-    pub fn fit(&mut self, layout: KeyLayout) {
-        self.fit_count(layout.key_count());
+    /// Indices of the profiles for the current grid.
+    pub fn visible(&self) -> Vec<usize> {
+        (0..self.profiles.len()).filter(|&i| self.profiles[i].grid == self.grid).collect()
+    }
+
+    /// Bind new (imported, created) profiles to the current grid.
+    pub fn adopt_new(&mut self) {
+        let n = self.key_count_for_grid();
+        for p in &mut self.profiles {
+            if p.grid.is_empty() && !self.grid.is_empty() {
+                p.grid = self.grid.clone();
+                p.fit(n);
+            }
+        }
+    }
+
+    fn key_count_for_grid(&self) -> usize {
+        self.grid
+            .split_once('x')
+            .and_then(|(r, c)| Some(r.parse::<usize>().ok()? * c.parse::<usize>().ok()?))
+            .unwrap_or_else(|| self.key_count())
+    }
+
+    /// Exchange the editor's view with `v` (switch which device is being handled).
+    pub fn swap_view(&mut self, v: &mut View) {
+        std::mem::swap(&mut self.profile, &mut v.profile);
+        std::mem::swap(&mut self.page, &mut v.page);
+        std::mem::swap(&mut self.stack, &mut v.stack);
+        std::mem::swap(&mut self.grid, &mut v.grid);
+        std::mem::swap(&mut self.synced, &mut v.synced);
+        std::mem::swap(&mut self.deck_anim, &mut v.deck_anim);
+        self.profile = self.profile.min(self.profiles.len() - 1);
+        self.page = self.page.min(self.current().pages.len() - 1);
     }
 
     pub fn set_page(&mut self, page: usize) {
@@ -335,11 +419,95 @@ impl Editor {
     }
 
     pub fn visual(&self, idx: usize) -> KeyVisual {
+        if let Some((owner, tile, span)) = self.chart_owner(idx) {
+            let k = self.key(owner).expect("chart owner exists");
+            let mut v = k.visual(self.live.value(&k.action).as_deref());
+            v.icon.clear();
+            v.image.clear();
+            v.chart = self.live.series(&k.action).unwrap_or_default();
+            if v.chart.is_empty() {
+                v.chart.push(0);
+            }
+            v.tile = tile;
+            v.span = span;
+            if tile > 0 {
+                v.title.clear();
+            }
+            return v;
+        }
         self.key(idx).map_or_else(KeyVisual::blank, |k| {
             let now = chrono::Utc::now().timestamp_millis();
-            let v = k.runtime_value(now).or_else(|| self.live.value(&k.action));
-            k.visual(v.as_deref())
+            let reply = (k.action == "plugin.run").then(|| actions::plugins::reply(&k.param)).flatten();
+            let value = if k.action.starts_with("audio.app_") {
+                Some(self.live.app_level(&k.param))
+            } else if let Some(r) = &reply {
+                r.title.clone()
+            } else {
+                k.runtime_value(now).or_else(|| self.live.value(&k.action))
+            };
+            let mut v = k.visual(value.as_deref());
+            self.reflect_state(k, &mut v);
+            if let Some(icon) = reply.and_then(|r| r.icon)
+                && let Some((_, glyph)) = crate::theme::icons::all_named().iter().find(|(n, _)| *n == icon)
+                && k.image.is_empty()
+            {
+                v.icon = (*glyph).to_owned();
+            }
+            v
         })
+    }
+
+    /// Show the real system state on mute / mic / camera keys that use their default icon.
+    fn reflect_state(&self, k: &KeyConfig, v: &mut KeyVisual) {
+        use crate::theme::icons;
+        let audio = self.live.audio.as_ref();
+        let (state, on_icon, off_icon) = match k.action.as_str() {
+            "media.mute" => (audio.map(|a| a.muted), icons::VOLUME_X, icons::VOLUME_2),
+            "media.mic_mute" => (audio.and_then(|a| a.mic_muted), icons::MIC_OFF, icons::MIC),
+            "audio.app_mute" => (audio.and_then(|a| a.app(&k.param)).map(|a| a.muted), icons::VOLUME_X, icons::VOLUME_2),
+            "live.camera" => (self.live.camera.map(|c| !c), icons::VIDEO_OFF, icons::VIDEO),
+            _ => return,
+        };
+        let default = actions::find(&k.action).map(|d| d.icon).unwrap_or_default();
+        if let Some(on) = state
+            && (k.icon.is_empty() || k.icon == default)
+            && k.image.is_empty()
+        {
+            v.icon = if on { on_icon } else { off_icon }.to_owned();
+        }
+    }
+
+    /// Parameters of the plugin keys on the current page (polled in the background).
+    pub fn plugin_specs(&self) -> Vec<String> {
+        (0..self.key_count())
+            .filter_map(|i| self.key(i))
+            .filter(|k| k.action == "plugin.run")
+            .map(|k| k.param.trim().to_owned())
+            .collect()
+    }
+
+    /// Columns of the current grid.
+    pub fn cols(&self) -> usize {
+        self.grid
+            .split_once('x')
+            .and_then(|(_, c)| c.parse().ok())
+            .unwrap_or(5)
+    }
+
+    /// The chart key drawn on key `idx`: (owner key, part, width in keys).
+    /// A chart extends to the right within its row and covers what lies there.
+    pub fn chart_owner(&self, idx: usize) -> Option<(usize, u8, u8)> {
+        let cols = self.cols().max(1);
+        let col = idx % cols;
+        for d in 0..=col {
+            let owner = idx - d;
+            let Some(k) = self.key(owner) else { continue };
+            if k.chart && actions::live::has_chart(&k.action) {
+                let span = (k.span.max(1) as usize).min(cols - col + d);
+                return (d < span).then_some((owner, d as u8, span as u8));
+            }
+        }
+        None
     }
 
     /// Forget what the device shows (after a (re)connect or wake-up).
@@ -348,20 +516,31 @@ impl Editor {
     }
 
     /// Push changed key images to the device. Cheap when nothing changed.
-    pub fn sync_device(&mut self, ctx: &egui::Context, device: &DeviceHandle, layout: KeyLayout) {
+    /// Animations (see `deck_anim`) add frames on top of the key images.
+    pub fn sync_device(&mut self, ctx: &egui::Context, device: &DeviceHandle, layout: KeyLayout, pressed: &[bool]) {
+        use super::deck_anim::{FRAME, Frame, frame_hash};
         let n = layout.key_count();
         self.synced.resize(n, None);
+        self.deck_anim.view((self.profile, self.page));
+        let mut running = false;
         for k in 0..n {
+            let (frame, anim) = self.deck_anim.frame(layout, k, pressed.get(k).copied().unwrap_or(false));
+            running |= anim;
+            if frame == Frame::Hold {
+                continue;
+            }
             let v = self.visual(k);
-            let h = v.hash64();
+            let content_hash = v.hash64();
+            let h = frame_hash(content_hash, frame);
             if self.synced[k] != Some(h) {
-                let image = self.images.get(ctx, &v, layout.key_size).1.clone();
-                device.send(DeviceCommand::SetKeyImage {
-                    key: k as u8,
-                    image,
-                });
+                let content = self.images.get(ctx, &v, layout.key_size).1.clone();
+                let image = self.deck_anim.image(frame, &content, content_hash);
+                device.send(DeviceCommand::SetKeyImage { key: k as u8, image });
                 self.synced[k] = Some(h);
             }
+        }
+        if running {
+            ctx.request_repaint_after(FRAME);
         }
     }
 }
@@ -369,6 +548,22 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grids_keep_their_profiles() {
+        let mk2 = KeyLayout { rows: 3, cols: 5, key_size: 72 };
+        let xl = KeyLayout { rows: 4, cols: 8, key_size: 96 };
+        let mut ed = Editor::new(Vec::new(), 15);
+        ed.fit(xl);
+        assert_eq!(ed.key_count(), 32);
+        ed.set_key(31, Some(KeyConfig::for_action("media.mute")));
+        let xl_profile = ed.profile;
+        ed.fit(mk2);
+        assert_eq!(ed.key_count(), 15, "MK.2 gets its own profile");
+        assert_ne!(ed.profile, xl_profile);
+        assert!(ed.profiles[xl_profile].key(0, 31).is_some(), "XL keys untouched");
+        assert_eq!(ed.visible().len(), 1);
+    }
 
     #[test]
     fn duplicate_page_copies_folders() {

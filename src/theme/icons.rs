@@ -1,6 +1,16 @@
 //! Lucide icon codepoints (https://lucide.dev, ISC license).
 // Generated from lucide-static codepoints.json.
 
+pub const HARD_DRIVE: &str = "\u{e0ed}";
+pub const ACTIVITY: &str = "\u{e038}";
+pub const CHART_LINE: &str = "\u{e2a5}";
+pub const CLOCK_ARROW_UP: &str = "\u{e601}";
+pub const VIDEO: &str = "\u{e1a5}";
+pub const VIDEO_OFF: &str = "\u{e1a6}";
+pub const PUZZLE: &str = "\u{e29c}";
+pub const LAYOUT_TEMPLATE: &str = "\u{e207}";
+pub const MAXIMIZE: &str = "\u{e112}";
+pub const MINIMIZE: &str = "\u{e11a}";
 pub const CALENDAR: &str = "\u{e063}";
 pub const TIMER: &str = "\u{e1e0}";
 pub const HASH: &str = "\u{e0ef}";
@@ -196,3 +206,30 @@ pub const ALL: &[(&str, &str)] = &[
     ("file-input", FILE_INPUT),
     ("file-output", FILE_OUTPUT),
 ];
+
+/// Every Lucide icon as (name, glyph), built once from [`super::icon_names::NAMES`].
+pub fn all_named() -> &'static [(&'static str, &'static str)] {
+    static ALL_NAMED: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    ALL_NAMED.get_or_init(|| {
+        super::icon_names::NAMES
+            .iter()
+            .map(|&(n, c)| (n, &*Box::leak(c.to_string().into_boxed_str())))
+            .collect()
+    })
+}
+
+/// The `'static` glyph equal to `s`, if it is a Lucide icon.
+pub fn glyph(s: &str) -> Option<&'static str> {
+    ALL.iter().map(|(_, g)| *g).find(|g| *g == s).or_else(|| all_named().iter().map(|(_, g)| *g).find(|g| *g == s))
+}
+
+/// Icons whose name contains every word of `query` (max `limit`).
+pub fn search(query: &str, limit: usize) -> Vec<&'static str> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    all_named()
+        .iter()
+        .filter(|(n, _)| words.iter().all(|w| n.contains(w.as_str())))
+        .map(|(_, g)| *g)
+        .take(limit)
+        .collect()
+}

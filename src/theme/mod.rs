@@ -2,6 +2,7 @@
 
 pub mod app_icon;
 pub mod fonts;
+pub mod icon_names;
 pub mod icons;
 
 use eframe::egui::{self, Color32, CornerRadius, Id, Pos2, Rect, Stroke, Vec2};
@@ -192,6 +193,27 @@ pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// 150 ms ease-out bool animation.
+/// Progress 0→1 (cubic ease-out) of a transition that starts whenever `value` changes.
+/// The first value seen counts as settled, so nothing animates on startup.
+/// `delay` and `duration` are in seconds; keeps repainting while running.
+pub fn transition(ctx: &egui::Context, id: Id, value: impl std::hash::Hash, delay: f32, duration: f32) -> f32 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    let h = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(value);
+    let now = ctx.input(|i| i.time);
+    let start = ctx.data_mut(|d| {
+        let e = d.get_temp_mut_or_insert_with(id, || (h, f64::NEG_INFINITY));
+        if e.0 != h {
+            *e = (h, now);
+        }
+        e.1
+    });
+    let p = (((now - start) as f32 - delay) / duration).clamp(0.0, 1.0);
+    if p < 1.0 {
+        ctx.request_repaint();
+    }
+    egui::emath::easing::cubic_out(p)
+}
+
 pub fn anim(ctx: &egui::Context, id: Id, value: bool) -> f32 {
     ctx.animate_bool_with_time_and_easing(id, value, ANIM, egui::emath::easing::cubic_out)
 }

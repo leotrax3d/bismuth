@@ -1,8 +1,10 @@
 //! Profiles, pages and key configurations. Stored as TOML (see [`store`]).
 //! Page sizes always come from the device's `KeyLayout`.
 
+pub mod backup;
 pub mod settings;
 pub mod store;
+pub mod templates;
 
 use crate::actions;
 use crate::render::KeyVisual;
@@ -41,6 +43,10 @@ pub struct KeyConfig {
     pub state: bool,
     /// Runs when the key is held (long press) instead of the normal action.
     pub hold: Option<Step>,
+    /// Live keys: draw the history as a chart instead of only the value.
+    pub chart: bool,
+    /// Chart width in keys (extends to the right); 0 or 1 = this key only.
+    pub span: u8,
     /// Counter value.
     pub count: i64,
     /// Stopwatch / countdown: milliseconds counted while stopped.
@@ -65,6 +71,8 @@ impl Default for KeyConfig {
             alt_title: String::new(),
             state: false,
             hold: None,
+            chart: false,
+            span: 1,
             count: 0,
             timer_ms: 0,
             timer_since: None,
@@ -151,6 +159,7 @@ impl KeyConfig {
             image: self.image.clone(),
             fill: self.image_fill && !self.image.is_empty(),
             title,
+            ..Default::default()
         }
     }
 }
@@ -184,6 +193,8 @@ pub struct Profile {
     pub name: String,
     /// Executable names (e.g. `obs64.exe`) that activate this profile automatically.
     pub apps: Vec<String>,
+    /// Key grid this profile is made for (`rows x cols`, e.g. `3x5`); empty = not yet bound.
+    pub grid: String,
     pub pages: Vec<Page>,
 }
 
@@ -193,6 +204,7 @@ impl Default for Profile {
             id: new_id(),
             name: String::new(),
             apps: Vec::new(),
+            grid: String::new(),
             pages: Vec::new(),
         }
     }

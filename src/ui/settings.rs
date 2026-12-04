@@ -41,7 +41,9 @@ fn select<T: Copy + PartialEq>(
     }
 }
 
-pub fn settings_dialog(ctx: &egui::Context, open: &mut bool, s: &mut Settings) {
+/// Returns the name of a backup the user chose to restore.
+pub fn settings_dialog(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> Option<String> {
+    let mut restore = None;
     Dialog::new("settings", tr("settings.title"))
         .description(tr("settings.description"))
         .width(520.0)
@@ -117,6 +119,9 @@ pub fn settings_dialog(ctx: &egui::Context, open: &mut bool, s: &mut Settings) {
                     ui.add(Switch::new(&mut s.autostart));
                 },
             );
+            row(ui, tr("settings.deck_anim"), tr("settings.deck_anim.hint"), |ui| {
+                ui.add(Switch::new(&mut s.deck_animations));
+            });
             row(ui, tr("settings.tray"), tr("settings.tray.hint"), |ui| {
                 ui.add(Switch::new(&mut s.close_to_tray));
             });
@@ -128,7 +133,38 @@ pub fn settings_dialog(ctx: &egui::Context, open: &mut bool, s: &mut Settings) {
                     ui.add(Switch::new(&mut s.auto_switch));
                 },
             );
+
+            section(ui, tr("settings.backups"));
+            let backups = backups();
+            if backups.is_empty() {
+                let t = crate::theme::current(ui.ctx());
+                text(ui, tr("settings.backups.none"), 13.0, fonts::Weight::Regular, t.muted_fg);
+            }
+            for b in backups.iter().take(5) {
+                let label = format!("{}  ·  {} {}", b.name, b.profiles, tr("settings.backups.profiles"));
+                row(ui, &label, "", |ui| {
+                    if ui
+                        .add(Button::new(tr("settings.backups.restore")).variant(ButtonVariant::Outline).size(ButtonSize::Sm))
+                        .clicked()
+                    {
+                        restore = Some(b.name.clone());
+                    }
+                });
+            }
         });
+    restore
+}
+
+/// Backup list, re-read at most every few seconds while the dialog is open.
+fn backups() -> Vec<crate::profile::backup::Backup> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static C: Mutex<Option<(Instant, Vec<crate::profile::backup::Backup>)>> = Mutex::new(None);
+    let mut c = C.lock().unwrap_or_else(|e| e.into_inner());
+    if c.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
+        *c = Some((Instant::now(), crate::profile::backup::list()));
+    }
+    c.as_ref().map(|(_, l)| l.clone()).unwrap_or_default()
 }
 
 fn section(ui: &mut Ui, title: &str) {

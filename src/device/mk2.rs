@@ -1,4 +1,7 @@
-//! Stream Deck MK.2 (VID 0x0FD9, PID 0x0080): 5×3 keys, 72×72 JPEG rotated by 180°.
+//! The "v2" Stream Deck protocol family: MK.2, Original v2, XL, XL v2, Plus and Neo.
+//! All use 1024-byte JPEG image reports, 32-byte feature reports and the same
+//! brightness/reset/serial commands; they differ in grid, key size, rotation and
+//! where the key states sit in the input report.
 
 use super::model::{DeckModel, ImageFormat, KeyLayout};
 use image::{RgbImage, codecs::jpeg::JpegEncoder, imageops};
@@ -8,10 +11,35 @@ pub const IMAGE_HEADER_LEN: usize = 8;
 pub const IMAGE_PAYLOAD_LEN: usize = IMAGE_REPORT_LEN - IMAGE_HEADER_LEN;
 const FEATURE_LEN: usize = 32;
 const INPUT_OFFSET: usize = 4;
-const KEYS: usize = 15;
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Mk2;
+#[derive(Debug, Clone, Copy)]
+pub struct V2Deck {
+    pub name: &'static str,
+    pub pid: u16,
+    pub rows: u8,
+    pub cols: u8,
+    pub key_size: u32,
+    /// Images are stored upside down (MK.2, Original v2, XL).
+    pub rotate180: bool,
+    /// Plus/Neo: input reports also carry dials/touch; keys only when byte 1 is 0.
+    pub typed_input: bool,
+}
+
+const fn deck(name: &'static str, pid: u16, rows: u8, cols: u8, key_size: u32, rotate180: bool, typed_input: bool) -> V2Deck {
+    V2Deck { name, pid, rows, cols, key_size, rotate180, typed_input }
+}
+
+pub const MK2: V2Deck = deck("Stream Deck MK.2", 0x0080, 3, 5, 72, true, false);
+/// Every v2-protocol model.
+pub const MODELS: &[V2Deck] = &[
+    MK2,
+    deck("Stream Deck MK.2", 0x00a5, 3, 5, 72, true, false),
+    deck("Stream Deck", 0x006d, 3, 5, 72, true, false),
+    deck("Stream Deck XL", 0x006c, 4, 8, 96, true, false),
+    deck("Stream Deck XL", 0x008f, 4, 8, 96, true, false),
+    deck("Stream Deck +", 0x0084, 2, 4, 120, false, true),
+    deck("Stream Deck Neo", 0x009a, 2, 4, 96, true, true),
+];
 
 /// Split `data` into 1024-byte image reports:
 /// `[0x02, 0x07, key, is_last, len_lo, len_hi, page_lo, page_hi] + 1016 bytes payload`.
@@ -47,18 +75,18 @@ fn feature(bytes: &[u8]) -> Vec<u8> {
     r
 }
 
-impl DeckModel for Mk2 {
+impl DeckModel for V2Deck {
     fn name(&self) -> &'static str {
-        "Stream Deck MK.2"
+        self.name
     }
     fn vendor_id(&self) -> u16 {
         super::ELGATO_VID
     }
     fn product_id(&self) -> u16 {
-        0x0080
+        self.pid
     }
     fn layout(&self) -> KeyLayout {
-        KeyLayout { rows: 3, cols: 5, key_size: 72 }
+        KeyLayout { rows: self.rows, cols: self.cols, key_size: self.key_size }
     }
     fn image_format(&self) -> ImageFormat {
         ImageFormat::Jpeg
@@ -82,7 +110,7 @@ impl DeckModel for Mk2 {
         } else {
             img
         };
-        let rotated = imageops::rotate180(src);
+        let rotated = if self.rotate180 { imageops::rotate180(src) } else { src.clone() };
         let mut out = Vec::with_capacity(4096);
         JpegEncoder::new_with_quality(&mut out, 95)
             .encode_image(&rotated)
@@ -95,10 +123,14 @@ impl DeckModel for Mk2 {
     }
 
     fn parse_input(&self, report: &[u8]) -> Option<Vec<bool>> {
-        if report.first() != Some(&0x01) || report.len() < INPUT_OFFSET + KEYS {
+        let keys = self.layout().key_count();
+        if report.first() != Some(&0x01) || report.len() < INPUT_OFFSET + keys {
             return None;
         }
-        Some(report[INPUT_OFFSET..INPUT_OFFSET + KEYS].iter().map(|b| *b != 0).collect())
+        if self.typed_input && report.get(1) != Some(&0x00) {
+            return None; // dial or touch report
+        }
+        Some(report[INPUT_OFFSET..INPUT_OFFSET + keys].iter().map(|b| *b != 0).collect())
     }
 
     fn brightness_report(&self, percent: u8) -> Vec<u8> {
@@ -205,19 +237,30 @@ mod tests {
         rep[0] = 0x01;
         rep[4] = 1;
         rep[18] = 1;
-        let keys = Mk2.parse_input(&rep).unwrap();
+        let keys = MK2.parse_input(&rep).unwrap();
         assert_eq!(keys.len(), 15);
         assert!(keys[0] && keys[14]);
         assert_eq!(keys.iter().filter(|k| **k).count(), 2);
         rep[0] = 0x02;
-        assert!(Mk2.parse_input(&rep).is_none());
+        assert!(MK2.parse_input(&rep).is_none());
+    }
+
+    #[test]
+    fn plus_ignores_dial_reports() {
+        let plus = MODELS.iter().find(|m| m.pid == 0x0084).unwrap();
+        let mut rep = vec![0u8; 64];
+        rep[0] = 0x01;
+        rep[4] = 1;
+        assert_eq!(plus.parse_input(&rep).unwrap().len(), 8);
+        rep[1] = 0x03;
+        assert!(plus.parse_input(&rep).is_none());
     }
 
     #[test]
     fn feature_reports() {
-        assert_eq!(&Mk2.brightness_report(150)[..3], &[0x03, 0x08, 100]);
-        assert_eq!(Mk2.brightness_report(50).len(), 32);
-        assert_eq!(&Mk2.reset_report()[..2], &[0x03, 0x02]);
+        assert_eq!(&MK2.brightness_report(150)[..3], &[0x03, 0x08, 100]);
+        assert_eq!(MK2.brightness_report(50).len(), 32);
+        assert_eq!(&MK2.reset_report()[..2], &[0x03, 0x02]);
     }
 
     #[test]
@@ -229,7 +272,7 @@ mod tests {
                 img.put_pixel(x, y, image::Rgb([255, 0, 0]));
             }
         }
-        let jpeg = Mk2.encode_key_image(&img);
+        let jpeg = MK2.encode_key_image(&img);
         assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
         let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
         assert_eq!(decoded.dimensions(), (72, 72));
@@ -242,10 +285,10 @@ mod tests {
         let mut fw = vec![0u8; 32];
         fw[0] = 0x05;
         fw[6..12].copy_from_slice(b"1.00.0");
-        assert_eq!(Mk2.parse_string_report(0x05, &fw), "1.00.0");
+        assert_eq!(MK2.parse_string_report(0x05, &fw), "1.00.0");
         let mut sn = vec![0u8; 32];
         sn[0] = 0x06;
         sn[2..6].copy_from_slice(b"AB12");
-        assert_eq!(Mk2.parse_string_report(0x06, &sn), "AB12");
+        assert_eq!(MK2.parse_string_report(0x06, &sn), "AB12");
     }
 }

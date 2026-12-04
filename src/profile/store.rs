@@ -49,8 +49,13 @@ pub fn to_toml(p: &Profile) -> String {
 
 /// Load every profile, sorted by name. Broken files are skipped (and logged).
 pub fn load_all() -> Vec<Profile> {
+    load_from(&profiles_dir())
+}
+
+/// All profiles stored as `.toml` in `dir`.
+pub fn load_from(dir: &Path) -> Vec<Profile> {
     let mut out = Vec::new();
-    let Ok(dir) = std::fs::read_dir(profiles_dir()) else {
+    let Ok(dir) = std::fs::read_dir(dir) else {
         return out;
     };
     for e in dir.flatten() {

@@ -7,7 +7,13 @@ use super::model::{DeckModel, KeyLayout};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, unbounded};
 use hidapi::{HidApi, HidDevice};
 use image::RgbImage;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::ffi::CString;
+use std::sync::{Arc, Mutex};
+
+/// Devices already opened by some device thread (by HID path), so that several
+/// threads each serve a different deck.
+pub type Claims = Arc<Mutex<HashSet<CString>>>;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -76,11 +82,16 @@ pub struct DeviceHandle {
 impl DeviceHandle {
     /// Spawn the device thread. `wake` is called after every event (e.g. to request a repaint).
     pub fn spawn(wake: impl Fn() + Send + 'static) -> Self {
+        Self::spawn_shared(Claims::default(), wake)
+    }
+
+    /// A device thread that skips decks other threads sharing `claims` already serve.
+    pub fn spawn_shared(claims: Claims, wake: impl Fn() + Send + 'static) -> Self {
         let (tx, cmd_rx) = unbounded();
         let (evt_tx, rx) = unbounded();
         let thread = std::thread::Builder::new()
             .name("bismuth-device".into())
-            .spawn(move || Worker::new(cmd_rx, evt_tx, Box::new(wake)).run())
+            .spawn(move || Worker::new(cmd_rx, evt_tx, Box::new(wake), claims).run())
             .expect("spawning device thread");
         Self { tx, rx, thread: Some(thread) }
     }
@@ -110,6 +121,7 @@ impl Drop for DeviceHandle {
 
 struct Connection {
     dev: HidDevice,
+    path: CString,
     model: Box<dyn DeckModel>,
     pressed: Vec<bool>,
     cache: ImageCache,
@@ -133,11 +145,16 @@ struct Worker {
     wake: Box<dyn Fn() + Send>,
     desired: Desired,
     last_status: Option<DeviceEvent>,
+    claims: Claims,
 }
 
 impl Worker {
-    fn new(cmds: Receiver<DeviceCommand>, events: Sender<DeviceEvent>, wake: Box<dyn Fn() + Send>) -> Self {
-        Self { cmds, events, wake, desired: Desired::default(), last_status: None }
+    fn new(cmds: Receiver<DeviceCommand>, events: Sender<DeviceEvent>, wake: Box<dyn Fn() + Send>, claims: Claims) -> Self {
+        Self { cmds, events, wake, desired: Desired::default(), last_status: None, claims }
+    }
+
+    fn claimed(&self) -> HashSet<CString> {
+        self.claims.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn emit(&self, e: DeviceEvent) {
@@ -164,6 +181,7 @@ impl Worker {
         loop {
             if let Some(mut conn) = self.try_connect(&mut api) {
                 let flow = self.serve(&mut conn);
+                self.claims.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn.path);
                 drop(conn);
                 self.status(DeviceEvent::Disconnected);
                 if matches!(flow, Flow::Exit) {
@@ -191,7 +209,8 @@ impl Worker {
     }
 
     fn try_connect(&mut self, api: &mut HidApi) -> Option<Connection> {
-        let found = api.device_list().find_map(|d| {
+        let taken = self.claimed();
+        let found = api.device_list().filter(|d| !taken.contains(d.path())).find_map(|d| {
             super::model_for(d.vendor_id(), d.product_id()).map(|m| (d.clone(), m))
         });
         let Some((info, model)) = found else {
@@ -209,9 +228,18 @@ impl Worker {
                 return None;
             }
         };
+        let path = info.path().to_owned();
+        {
+            // Another thread may have opened it in the meantime.
+            let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+            if !claims.insert(path.clone()) {
+                return None;
+            }
+        }
         let layout = model.layout();
         let mut conn = Connection {
             dev,
+            path,
             pressed: vec![false; layout.key_count()],
             cache: ImageCache::new(layout.key_count(), ENCODE_CACHE),
             model,
