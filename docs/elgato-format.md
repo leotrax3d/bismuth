@@ -20,7 +20,7 @@ Linux has no official app; the importer reads the same files when copied over.
 ```json
 {
   "AppIdentifier": "C:\\…\\chrome.exe",   // optional; "*" = default profile, absent = manual
-  "Device": { "Model": "20GBA9901", "UUID": "@(1)[4057/128/A00SA5432IX19Z]" },
+  "Device": { "Model": "20GBA9901", "UUID": "@(1)[4057/128/XXXXXXXXXXXXXX]" },
   "Name": "Chrome",
   "Pages": { "Current": "<page-uuid>", "Default": "<page-uuid>", "Pages": ["<page-uuid>", …] },
   "Version": "3.0",

@@ -4,6 +4,9 @@ pub mod components;
 pub mod deck;
 pub mod editor;
 pub mod gallery;
+
+/// Developer tools (component gallery) exist only in debug builds.
+pub const DEV_TOOLS: bool = cfg!(debug_assertions);
 pub mod deck_anim;
 pub mod history;
 pub mod import_ui;
@@ -773,13 +776,16 @@ impl BismuthApp {
                 shortcut: None,
             },
         ]
+        .into_iter()
+        .filter(|c| DEV_TOOLS || c.id != "gallery")
+        .collect()
     }
 
     fn run_command(&mut self, ctx: &egui::Context, id: &str) {
         match id {
             "settings" => self.settings_open = true,
             "theme" => theme::toggle(ctx),
-            "gallery" => self.show_gallery = !self.show_gallery,
+            "gallery" => self.show_gallery = DEV_TOOLS && !self.show_gallery,
             "language" => {
                 self.settings.language = if i18n::lang() == Lang::En {
                     LangPref::De
@@ -868,7 +874,7 @@ fn shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
     ];
     components::Dialog::new("shortcuts", tr("cmd.shortcuts")).width(440.0).show(ctx, open, |ui, _| {
         egui::Grid::new("shortcut-grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-            for (keys, label) in ROWS {
+            for (keys, label) in ROWS.iter().filter(|r| DEV_TOOLS || r.1 != "cmd.toggle_gallery") {
                 ui.add(components::Badge::new(keys).variant(components::BadgeVariant::Outline));
                 ui.label(tr(label));
                 ui.end_row();
@@ -947,7 +953,7 @@ impl eframe::App for BismuthApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
-        if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
+        if DEV_TOOLS && ctx.input(|i| i.key_pressed(egui::Key::F12)) {
             self.show_gallery = !self.show_gallery;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {

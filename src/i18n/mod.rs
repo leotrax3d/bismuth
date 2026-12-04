@@ -308,8 +308,6 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
         "Drag an action from the sidebar onto this key, or double-click one.",
         "Ziehe eine Aktion aus der Seitenleiste auf diese Taste oder doppelklicke eine.",
     ),
-    ("inspector.row", "Row", "Reihe"),
-    ("inspector.col", "Column", "Spalte"),
     ("inspector.title", "Title", "Titel"),
     (
         "inspector.title.placeholder",
@@ -659,6 +657,8 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("action.open_folder", "Open folder", "Ordner öffnen"),
     ("action.win_min", "Minimize window", "Fenster minimieren"),
     ("action.win_max", "Maximize window", "Fenster maximieren"),
+    ("inspector.row", "Row", "Reihe"),
+    ("inspector.col", "Column", "Spalte"),
 ];
 
 #[cfg(test)]

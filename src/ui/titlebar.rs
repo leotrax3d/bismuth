@@ -98,14 +98,16 @@ pub fn title_bar(ui: &mut Ui, gallery_open: bool) -> TitleBarActions {
             if tooltip(b, tr("titlebar.theme")).clicked() {
                 theme::toggle(ui.ctx());
             }
-            let b = ui.add(
-                Button::icon_only(icons::LAYOUT_GRID)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Icon)
-                    .active(gallery_open),
-            );
-            if tooltip(b, tr("titlebar.gallery")).clicked() {
-                actions.toggle_gallery = true;
+            if super::DEV_TOOLS {
+                let b = ui.add(
+                    Button::icon_only(icons::LAYOUT_GRID)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Icon)
+                        .active(gallery_open),
+                );
+                if tooltip(b, tr("titlebar.gallery")).clicked() {
+                    actions.toggle_gallery = true;
+                }
             }
             let b = ui.add(
                 Button::icon_only(icons::SETTINGS)
