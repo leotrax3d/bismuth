@@ -2,6 +2,7 @@
 //! Page sizes always come from the device's `KeyLayout`.
 
 pub mod backup;
+pub mod library;
 pub mod settings;
 pub mod store;
 pub mod templates;

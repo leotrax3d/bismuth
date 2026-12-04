@@ -3,7 +3,9 @@
 //! * Connect: a short bismuth-colored sweep across the keys, then the content appears.
 //! * Page / folder / profile change: keys switch in a left-to-right wave, each one
 //!   briefly dimmed before it shows full brightness.
-//! * Press: the pressed key's image shrinks slightly until it is released.
+//! * Page change: the whole deck slides like one surface (next page from the right).
+//! * Press: the pressed key's image shrinks slightly until it is released, and its
+//!   icon plays a short animation that fits the action (spin, hop or pulse).
 //!
 //! Frames are only sent when they change, so a settled deck costs nothing.
 
@@ -20,6 +22,52 @@ const INTRO_STEP: f32 = 0.03; // per column
 const INTRO_KEY: f32 = 0.25; // glow of one key
 const INTRO_LEVELS: f32 = 6.0;
 const PRESS_SCALE: f32 = 0.94;
+const SLIDE_TIME: f32 = 0.24;
+/// Slide frames are sent at most this often (USB bandwidth).
+const SLIDE_FRAME: f32 = 0.03;
+
+/// Icon animation played when a key is pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PressFx {
+    /// Full turn: timers, refresh-like actions.
+    Spin,
+    /// Short hop: navigation.
+    Hop,
+    /// Grow and settle: everything else.
+    Pulse,
+}
+
+impl PressFx {
+    pub fn for_action(action: &str) -> Option<Self> {
+        match action {
+            "" | "placeholder" => None,
+            "live.stopwatch" | "live.countdown" | "nav.next_profile" | "sys.http" | "live.counter" => Some(Self::Spin),
+            a if a.starts_with("nav.") => Some(Self::Hop),
+            _ => Some(Self::Pulse),
+        }
+    }
+
+    fn duration(self) -> f32 {
+        match self {
+            Self::Spin => 0.5,
+            Self::Hop => 0.3,
+            Self::Pulse => 0.28,
+        }
+    }
+
+    /// (angle, scale %, dy) at progress `t` (0–1), in coarse steps so frames repeat.
+    fn at(self, t: f32) -> (i16, u8, i8) {
+        let bump = (t * std::f32::consts::PI).sin();
+        match self {
+            Self::Spin => {
+                let e = 1.0 - (1.0 - t).powi(3);
+                (((e * 360.0 / 15.0).round() * 15.0) as i16 % 360, 0, 0)
+            }
+            Self::Hop => (0, 0, -((bump * 6.0).round() as i8)),
+            Self::Pulse => (0, (100.0 + (bump * 16.0 / 2.0).round() * 2.0) as u8, 0),
+        }
+    }
+}
 
 /// What a key shows in one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,6 +93,13 @@ pub struct DeckAnim {
     view: Option<(usize, usize)>,
     wave: Option<Instant>,
     fx: HashMap<(u64, Frame), KeyImage>,
+    /// Page slide: start, direction (+1 = to the next page), what the deck showed before.
+    slide: Option<(Instant, i8, Vec<Option<KeyImage>>)>,
+    last_slide_frame: Option<Instant>,
+    /// Content image of every key as last synced (the "old page" of a slide).
+    pub contents: Vec<Option<KeyImage>>,
+    down: Vec<bool>,
+    press_at: HashMap<usize, (Instant, PressFx)>,
 }
 
 impl DeckAnim {
@@ -59,12 +114,102 @@ impl DeckAnim {
         }
     }
 
-    /// Tell the animator which page is shown; a change starts the wave.
-    pub fn view(&mut self, view: (usize, usize)) {
-        if self.view.is_some_and(|v| v != view) && self.enabled {
-            self.wave = Some(Instant::now());
+    /// Tell the animator which page is shown. A change slides (`slide_dir`, for pages of
+    /// the same profile) or starts the wave (folders, profiles).
+    pub fn view(&mut self, view: (usize, usize), slide_dir: impl Fn((usize, usize), (usize, usize)) -> Option<i8>) {
+        if let Some(old) = self.view
+            && old != view
+            && self.enabled
+        {
+            match slide_dir(old, view) {
+                Some(dir) => {
+                    self.slide = Some((Instant::now(), dir, self.contents.clone()));
+                    self.last_slide_frame = None;
+                    self.wave = None;
+                }
+                None => self.wave = Some(Instant::now()),
+            }
         }
         self.view = Some(view);
+    }
+
+    /// Note whether key `k` is down; a new press starts its icon animation.
+    pub fn press(&mut self, k: usize, down: bool, action: &str) {
+        if self.down.len() <= k {
+            self.down.resize(k + 1, false);
+        }
+        if down && !self.down[k] && self.enabled
+            && let Some(fx) = PressFx::for_action(action)
+        {
+            self.press_at.insert(k, (Instant::now(), fx));
+        }
+        self.down[k] = down;
+    }
+
+    /// Icon transform of key `k` now; `None` when it is not animating.
+    pub fn icon_fx(&mut self, k: usize) -> Option<(i16, u8, i8)> {
+        let (t0, fx) = *self.press_at.get(&k)?;
+        let t = t0.elapsed().as_secs_f32() / fx.duration();
+        if t >= 1.0 {
+            self.press_at.remove(&k);
+            return None;
+        }
+        Some(fx.at(t))
+    }
+
+    /// The slide frame of key `k`, if a slide is running and a new frame is due.
+    /// `Some(None)` means: sliding, but no new frame yet.
+    pub fn slide_frame(&mut self, layout: KeyLayout, k: usize, new: &[Option<KeyImage>]) -> Option<Option<KeyImage>> {
+        let (t0, dir, old) = self.slide.as_ref()?;
+        let e = t0.elapsed().as_secs_f32() / SLIDE_TIME;
+        if e >= 1.0 {
+            self.slide = None;
+            return None;
+        }
+        let due = self.last_slide_frame.is_none_or(|t| t.elapsed().as_secs_f32() >= SLIDE_FRAME);
+        if !due {
+            return Some(None);
+        }
+        let p = 1.0 - (1.0 - e).powi(3); // ease-out
+        let cols = layout.cols as usize;
+        let (row, col) = layout.position(k as u8);
+        let (row, col) = (row as usize, col as usize);
+        // The two pages side by side form one strip; the deck is a window onto it.
+        let (first, second, pos) = if *dir > 0 {
+            (old.as_slice(), new, col as f32 + p * cols as f32)
+        } else {
+            (new, old.as_slice(), col as f32 + (1.0 - p) * cols as f32)
+        };
+        let strip = |i: usize| -> Option<&KeyImage> {
+            let (pages, c) = if i < cols { (first, i) } else { (second, i - cols) };
+            pages.get(row * cols + c).and_then(Option::as_ref)
+        };
+        let size = layout.key_size;
+        let i = pos.floor() as usize;
+        let shift = ((pos - i as f32) * size as f32).round() as u32;
+        let mut img = RgbImage::from_pixel(size, size, Rgb([0, 0, 0]));
+        if let Some(a) = strip(i) {
+            let part = imageops::crop_imm(&*a.image, shift.min(size), 0, size - shift.min(size), size).to_image();
+            imageops::overlay(&mut img, &part, 0, 0);
+        }
+        if shift > 0
+            && let Some(b) = strip(i + 1)
+        {
+            let part = imageops::crop_imm(&*b.image, 0, 0, shift, size).to_image();
+            imageops::overlay(&mut img, &part, (size - shift) as i64, 0);
+        }
+        Some(Some(KeyImage::new(img)))
+    }
+
+    /// Call once per sync after all keys: closes the current slide frame.
+    pub fn slide_sent(&mut self) {
+        if self.slide.is_some() {
+            self.last_slide_frame = Some(Instant::now());
+        }
+    }
+
+    pub fn sliding(&self) -> bool {
+        self.slide.is_some()
     }
 
     /// Frame of key `k` now, and whether an animation is still running.
@@ -178,22 +323,50 @@ mod tests {
     fn disabled_is_always_content() {
         let mut a = DeckAnim::new(false);
         a.intro();
-        a.view((0, 0));
-        a.view((0, 1));
+        a.view((0, 0), |_, _| None);
+        a.view((0, 1), |_, _| None);
         assert_eq!(a.frame(layout(), 4, true), (Frame::Content, false));
     }
 
     #[test]
     fn wave_holds_far_keys_and_press_shrinks() {
         let mut a = DeckAnim::new(true);
-        a.view((0, 0));
+        a.view((0, 0), |_, _| None);
         assert_eq!(a.frame(layout(), 4, true).0, Frame::Pressed);
-        a.view((0, 1));
+        a.view((0, 1), |_, _| None);
         let (f, running) = a.frame(layout(), 4, false); // last column
         assert!(running);
         assert_eq!(f, Frame::Hold);
         let (f, _) = a.frame(layout(), 0, false); // first column starts dim
         assert_eq!(f, Frame::Dim);
+    }
+
+    #[test]
+    fn slide_shows_both_pages() {
+        let mut a = DeckAnim::new(true);
+        let red = KeyImage::new(RgbImage::from_pixel(72, 72, Rgb([255, 0, 0])));
+        let blue = KeyImage::new(RgbImage::from_pixel(72, 72, Rgb([0, 0, 255])));
+        a.contents = vec![Some(red); 15];
+        a.view((0, 0), |_, _| None);
+        a.view((0, 1), |_, _| Some(1));
+        assert!(a.sliding());
+        let new = vec![Some(blue); 15];
+        // Right at the start the deck still shows the old page.
+        let img = a.slide_frame(layout(), 4, &new).unwrap().unwrap();
+        assert_eq!(img.image.get_pixel(0, 0).0[0], 255);
+    }
+
+    #[test]
+    fn press_fx_spins_and_ends() {
+        assert_eq!(PressFx::for_action("live.stopwatch"), Some(PressFx::Spin));
+        assert_eq!(PressFx::for_action("nav.next_page"), Some(PressFx::Hop));
+        assert_eq!(PressFx::Spin.at(0.0).0, 0);
+        assert!(PressFx::Spin.at(0.5).0 > 90);
+        assert_eq!(PressFx::Pulse.at(0.0).1, 100);
+        let mut a = DeckAnim::new(true);
+        a.press(2, true, "live.stopwatch");
+        assert!(a.icon_fx(2).is_some());
+        assert!(a.icon_fx(3).is_none());
     }
 
     #[test]

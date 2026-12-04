@@ -138,7 +138,7 @@ impl Widget for Button<'_> {
             painter.galley(pos, g, fg);
         }
         focus_ring(ui, &resp, RADIUS);
-        if hovered {
+        if hovered && !egui::DragAndDrop::has_any_payload(ui.ctx()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         resp

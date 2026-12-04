@@ -58,7 +58,7 @@ impl Widget for Select<'_> {
                 rect.left_bottom() + Vec2::new(0.0, 4.0 + (1.0 - t_open) * -4.0)
             };
             let area = Area::new(id.with("popup"))
-                .order(Order::Foreground)
+                .order(Order::Tooltip) // above dialogs, which move themselves to the top
                 .fixed_pos(pos)
                 .show(ui.ctx(), |ui| {
                     ui.multiply_opacity(t_open);

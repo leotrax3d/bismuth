@@ -133,6 +133,7 @@ impl BismuthApp {
         let autosave = Autosave::new(&profiles);
         let mut editor = editor::Editor::new(profiles, default_layout().key_count());
         editor.fit(default_layout());
+        editor.library = crate::profile::library::Library::load();
         if let Some(i) = editor.profile_by_id(&settings.last_profile) {
             editor.set_profile(i);
         }
@@ -994,11 +995,26 @@ impl eframe::App for BismuthApp {
                 .response
                 .rect;
             ui.painter().vline(side.left(), side.y_range(), line);
-            // Sized to its content: everything visible, nothing to scroll.
+            // Sized to its content, but never taller than half the window: the deck stays
+            // visible, and long content (many steps) scrolls instead of covering it.
+            let max_h = (ui.available_height() * 0.5).max(220.0);
+            // Height of the content last frame (a scroll area cannot grow a panel by itself).
+            let hid = egui::Id::unique("inspector-content-h");
+            let content_h: f32 = ctx.data(|d| d.get_temp(hid)).unwrap_or(120.0);
             let insp = egui::Panel::bottom("inspector")
                 .resizable(false)
+                .exact_size(content_h.min(max_h))
                 .frame(egui::Frame::new().fill(t.card))
-                .show(ui, |ui| inspector::inspector(ui, &mut self.editor))
+                .show(ui, |ui| {
+                    let out = egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| inspector::inspector(ui, &mut self.editor));
+                    let h = out.content_size.y;
+                    if (h - content_h).abs() > 0.5 {
+                        ctx.data_mut(|d| d.insert_temp(hid, h));
+                        ctx.request_repaint();
+                    }
+                })
                 .response
                 .rect;
             ui.painter().hline(insp.x_range(), insp.top(), line);
@@ -1006,22 +1022,23 @@ impl eframe::App for BismuthApp {
             egui::CentralPanel::no_frame()
                 .frame(egui::Frame::new().fill(t.bg))
                 .show(ui, |ui| {
-                    if let Some(b) = deck::deck(
+                    deck::deck(
                         ui,
                         &mut self.editor,
                         &self.devices[self.active].status,
                         layout,
                         &self.devices[self.active].pressed,
-                        &mut self.brightness,
-                    ) {
-                        self.set_brightness(b);
-                    }
+                    );
                 });
             if self.editor.profile != before {
                 // A manual choice ends the automatic switch.
                 self.auto_base = None;
             }
             deck::drag_ghost(&ctx, &mut self.editor, layout);
+            if egui::DragAndDrop::has_any_payload(&ctx) {
+                // Whatever is under the pointer, a drag shows the closed hand.
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
             self.keyboard(&ctx, layout);
         }
         if open_palette {

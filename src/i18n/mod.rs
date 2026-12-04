@@ -659,6 +659,18 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("action.win_max", "Maximize window", "Fenster maximieren"),
     ("inspector.row", "Row", "Reihe"),
     ("inspector.col", "Column", "Spalte"),
+    ("inspector.sequence", "Sequence", "Ablauf"),
+    ("inspector.sequence_empty", "No steps yet. Add the actions this key runs one after another.", "Noch keine Schritte. Füge die Aktionen hinzu, die diese Taste nacheinander ausführt."),
+    ("inspector.step_remove", "Remove step", "Schritt entfernen"),
+    ("library.title", "My actions", "Meine Aktionen"),
+    ("library.new_folder", "New folder", "Neuer Ordner"),
+    ("library.folder", "Folder", "Ordner"),
+    ("library.empty", "Save configured keys here with the bookmark button in the key settings.", "Speichere konfigurierte Tasten hier über das Lesezeichen in den Tasten-Einstellungen."),
+    ("library.folder_empty", "Empty", "Leer"),
+    ("library.delete_folder", "Delete folder", "Ordner löschen"),
+    ("library.remove", "Remove", "Entfernen"),
+    ("library.save", "Save to My actions", "In „Meine Aktionen“ speichern"),
+    ("library.saved", "Saved", "Gespeichert"),
 ];
 
 #[cfg(test)]

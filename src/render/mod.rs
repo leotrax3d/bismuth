@@ -25,6 +25,11 @@ pub struct KeyVisual {
     /// The chart covers `span` keys; this key shows part number `tile`.
     pub tile: u8,
     pub span: u8,
+    /// Press animation of the icon: rotation (degrees), size (percent, 0 = 100)
+    /// and vertical offset (units of the 72-unit key).
+    pub icon_angle: i16,
+    pub icon_scale: u8,
+    pub icon_dy: i8,
 }
 
 impl KeyVisual {
@@ -107,8 +112,15 @@ fn chart_svg(v: &KeyVisual) -> String {
     let span = v.span.max(1) as usize;
     let width = 72.0 * span as f32;
     let fg = hex(v.foreground);
-    let n = (CHART_STEP * span + 1).min(v.chart.len());
-    let data = &v.chart[v.chart.len() - n..];
+    let want = CHART_STEP * span + 1;
+    // A young history is padded with its oldest value, so the curve always spans all keys.
+    let mut padded: Vec<u8> = Vec::with_capacity(want);
+    if v.chart.len() < want {
+        padded.resize(want - v.chart.len(), v.chart[0]);
+    }
+    padded.extend_from_slice(&v.chart[v.chart.len().saturating_sub(want)..]);
+    let n = padded.len();
+    let data = &padded[..];
     let (top, bottom) = (24.0, 66.0);
     let dx = width / (CHART_STEP * span) as f32;
     // Newest sample at the right edge.
@@ -187,8 +199,18 @@ pub fn key_svg(v: &KeyVisual) -> String {
         } else {
             (28.0, 29.0)
         };
+        let scale = if v.icon_scale == 0 { 1.0 } else { v.icon_scale as f32 / 100.0 };
+        let transform = if v.icon_angle != 0 || scale != 1.0 || v.icon_dy != 0 {
+            format!(
+                r#" transform="translate(36,{}) rotate({}) scale({scale}) translate(-36,-{y})""#,
+                y + v.icon_dy as f32,
+                v.icon_angle
+            )
+        } else {
+            String::new()
+        };
         svg += &format!(
-            r#"<text x="36" y="{y}" font-family="{}" font-size="{size}" fill="{fg}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+            r#"<text x="36" y="{y}" font-family="{}" font-size="{size}" fill="{fg}" text-anchor="middle" dominant-baseline="central"{transform}>{}</text>"#,
             icon_family(),
             escape(&v.icon)
         );

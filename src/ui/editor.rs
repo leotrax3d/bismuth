@@ -15,6 +15,8 @@ use std::path::PathBuf;
 pub enum DragPayload {
     Action(&'static str),
     Key(usize),
+    /// A stored key from "My actions": (folder, item).
+    Preset(usize, usize),
 }
 
 /// Rendered key images, shared by UI preview and device (same pixels for both).
@@ -153,6 +155,12 @@ pub struct Editor {
     /// Image hash currently on each device key.
     synced: Vec<Option<u64>>,
     pub deck_anim: super::deck_anim::DeckAnim,
+    /// "My actions" folders in the sidebar.
+    pub library: crate::profile::library::Library,
+    /// Folder being renamed in the sidebar, with its edit buffer.
+    pub lib_rename: Option<(usize, String)>,
+    /// Folders collapsed in the sidebar.
+    pub lib_collapsed: std::collections::HashSet<usize>,
     /// Grid of the device being edited; only profiles for it are shown.
     pub grid: String,
     /// Connected decks (labels) and which one is edited; filled by the app each frame.
@@ -200,6 +208,9 @@ impl Editor {
             stack: Vec::new(),
             synced: Vec::new(),
             deck_anim: Default::default(),
+            library: Default::default(),
+            lib_rename: None,
+            lib_collapsed: Default::default(),
             grid: String::new(),
             devices: Vec::new(),
             device: 0,
@@ -286,6 +297,10 @@ impl Editor {
         p.apps.clear();
         self.profiles.push(p);
         self.set_profile(self.profiles.len() - 1);
+    }
+
+    pub fn selected_key_clone(&self) -> Option<KeyConfig> {
+        self.selected.and_then(|i| self.key(i)).cloned()
     }
 
     pub fn selected_mut(&mut self) -> Option<&mut KeyConfig> {
@@ -421,7 +436,8 @@ impl Editor {
     pub fn visual(&self, idx: usize) -> KeyVisual {
         if let Some((owner, tile, span)) = self.chart_owner(idx) {
             let k = self.key(owner).expect("chart owner exists");
-            let mut v = k.visual(self.live.value(&k.action).as_deref());
+            // Charts show only the curve and the key's own title, no numbers.
+            let mut v = k.visual(None);
             v.icon.clear();
             v.image.clear();
             v.chart = self.live.series(&k.action).unwrap_or_default();
@@ -521,24 +537,57 @@ impl Editor {
         use super::deck_anim::{FRAME, Frame, frame_hash};
         let n = layout.key_count();
         self.synced.resize(n, None);
-        self.deck_anim.view((self.profile, self.page));
+        // Pages of one profile slide (direction by page order); folders and profiles wave.
+        let folders: Vec<bool> = self.current().pages.iter().map(|p| p.folder).collect();
+        let is_folder = |p: usize| folders.get(p).copied().unwrap_or(false);
+        let slide = |old: (usize, usize), new: (usize, usize)| {
+            (old.0 == new.0 && !is_folder(old.1) && !is_folder(new.1)).then_some(if new.1 > old.1 { 1 } else { -1 })
+        };
+        let view = (self.profile, self.page);
+        self.deck_anim.view(view, slide);
+        // Pass 1: what every key shows (with its press animation).
+        let mut visuals = Vec::with_capacity(n);
+        let mut contents = Vec::with_capacity(n);
         let mut running = false;
         for k in 0..n {
+            let down = pressed.get(k).copied().unwrap_or(false);
+            let action = self.key(k).map(|c| c.action.clone()).unwrap_or_default();
+            self.deck_anim.press(k, down, &action);
+            let mut v = self.visual(k);
+            if let Some((angle, scale, dy)) = self.deck_anim.icon_fx(k) {
+                (v.icon_angle, v.icon_scale, v.icon_dy) = (angle, scale, dy);
+                running = true;
+            }
+            contents.push(Some(self.images.get(ctx, &v, layout.key_size).1.clone()));
+            visuals.push(v);
+        }
+        // Pass 2: send what changed.
+        for k in 0..n {
+            if let Some(frame) = self.deck_anim.slide_frame(layout, k, &contents) {
+                running = true;
+                if let Some(image) = frame {
+                    device.send(DeviceCommand::SetKeyImage { key: k as u8, image });
+                }
+                self.synced[k] = None; // resend the real image when the slide ends
+                continue;
+            }
             let (frame, anim) = self.deck_anim.frame(layout, k, pressed.get(k).copied().unwrap_or(false));
             running |= anim;
             if frame == Frame::Hold {
                 continue;
             }
-            let v = self.visual(k);
-            let content_hash = v.hash64();
+            let content_hash = visuals[k].hash64();
             let h = frame_hash(content_hash, frame);
-            if self.synced[k] != Some(h) {
-                let content = self.images.get(ctx, &v, layout.key_size).1.clone();
-                let image = self.deck_anim.image(frame, &content, content_hash);
+            if self.synced[k] != Some(h)
+                && let Some(content) = &contents[k]
+            {
+                let image = self.deck_anim.image(frame, content, content_hash);
                 device.send(DeviceCommand::SetKeyImage { key: k as u8, image });
                 self.synced[k] = Some(h);
             }
         }
+        self.deck_anim.slide_sent();
+        self.deck_anim.contents = contents;
         if running {
             ctx.request_repaint_after(FRAME);
         }

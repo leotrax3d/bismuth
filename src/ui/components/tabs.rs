@@ -36,7 +36,7 @@ impl Widget for Tabs<'_> {
                 *self.selected = i;
                 resp.mark_changed();
             }
-            if tab.hovered() {
+            if tab.hovered() && !egui::DragAndDrop::has_any_payload(ui.ctx()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             slots.push((r, tab));

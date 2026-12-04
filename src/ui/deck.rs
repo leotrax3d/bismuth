@@ -12,20 +12,17 @@ use eframe::egui::{self, Align, Layout, Rect, Sense, Stroke, StrokeKind, Ui, Vec
 
 const GAP: f32 = 12.0;
 
-/// Returns a new brightness if the user changed it.
 pub fn deck(
     ui: &mut Ui,
     ed: &mut Editor,
     status: &DeviceStatus,
     layout: KeyLayout,
     pressed: &[bool],
-    brightness: &mut f32,
-) -> Option<u8> {
-    let mut changed = None;
+) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(24, 16))
         .show(ui, |ui| {
-            changed = toolbar(ui, ed, status, brightness);
+            toolbar(ui, ed, status);
             ui.add_space(12.0);
             banner(ui, status);
             let avail = ui.available_size();
@@ -51,7 +48,6 @@ pub fn deck(
             });
         });
     rename_dialog(ui.ctx(), ed);
-    changed
 }
 
 pub fn import_profile(ctx: &egui::Context, ed: &Editor) {
@@ -85,10 +81,8 @@ fn toolbar(
     ui: &mut Ui,
     ed: &mut Editor,
     status: &DeviceStatus,
-    brightness: &mut f32,
-) -> Option<u8> {
+) {
     let t = theme::current(ui.ctx());
-    let mut changed = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         // Device selector (one entry per connected device; MK.2 only for now).
@@ -202,35 +196,8 @@ fn toolbar(
             if let Some((label, color)) = problem {
                 text(ui, label, 13.0, fonts::Weight::Regular, color);
             }
-            if matches!(status, DeviceStatus::Connected(_)) {
-                // Brightness: compact button with a popover slider.
-                let sun = tooltip(
-                    ui.add(
-                        Button::icon_only(icons::SUN)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Icon),
-                    ),
-                    tr("device.brightness"),
-                );
-                egui::Popup::menu(&sun)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        ui.horizontal(|ui| {
-                            icon(ui, icons::SUN_DIM, 16.0, t.muted_fg);
-                            if ui
-                                .add(Slider::new(brightness, 0.0..=100.0).step(5.0).width(160.0))
-                                .changed()
-                            {
-                                changed = Some(*brightness as u8);
-                            }
-                            icon(ui, icons::SUN, 16.0, t.muted_fg);
-                            muted(ui, &format!("{:.0}%", *brightness));
-                        });
-                    });
-            }
         });
     });
-    changed
 }
 
 /// Clear, prominent notice when no device is usable (esp. when the Elgato app holds it).
@@ -330,6 +297,11 @@ fn key_grid(
         if let Some(p) = resp.dnd_release_payload::<DragPayload>() {
             match &*p {
                 DragPayload::Action(id) => ed.set_key(idx, Some(KeyConfig::for_action(id))),
+                DragPayload::Preset(f, i) => {
+                    if let Some(k) = ed.library.folders.get(*f).and_then(|f| f.items.get(*i)).map(KeyConfig::fresh_copy) {
+                        ed.set_key(idx, Some(k));
+                    }
+                }
                 DragPayload::Key(from) => {
                     let page = ed.page;
                     ed.current_mut().swap(page, *from, idx);
@@ -367,7 +339,13 @@ fn key_grid(
         let covered = cfg.is_none() && ed.chart_owner(idx).is_some();
         match &cfg {
             _ if cfg.is_some() || covered => {
-                let tex = ed.images.get(&ctx, &ed.visual(idx), super::editor::screen_px(&ctx, key + 3.0)).0.id();
+                // Same icon animation as on the device (spin, hop, pulse).
+                let mut v = ed.visual(idx);
+                if let Some((angle, scale, dy)) = ed.deck_anim.icon_fx(idx) {
+                    (v.icon_angle, v.icon_scale, v.icon_dy) = (angle, scale, dy);
+                    ctx.request_repaint();
+                }
+                let tex = ed.images.get(&ctx, &v, super::editor::screen_px(&ctx, key + 3.0)).0.id();
                 let tint = if being_dragged {
                     egui::Color32::from_white_alpha(90)
                 } else {
@@ -425,12 +403,13 @@ fn key_grid(
             );
         }
         if resp.hovered() && !egui::DragAndDrop::has_any_payload(&ctx) {
-            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            // Assigned keys can be dragged, empty ones only selected.
+            ctx.set_cursor_icon(if cfg.is_some() { egui::CursorIcon::Grab } else { egui::CursorIcon::PointingHand });
         }
     }
 }
 
-fn menu_item(ui: &mut Ui, ic: &'static str, label: &str, enabled: bool) -> bool {
+pub fn menu_item(ui: &mut Ui, ic: &'static str, label: &str, enabled: bool) -> bool {
     let b = Button::new(label)
         .icon(ic)
         .variant(ButtonVariant::Ghost)
@@ -625,7 +604,9 @@ pub fn drag_ghost(ctx: &egui::Context, ed: &mut Editor, layout: KeyLayout) {
         egui::Order::Tooltip,
         egui::Id::unique("drag-ghost"),
     ));
-    let r = Rect::from_center_size(pos + Vec2::new(0.0, 0.0), Vec2::splat(56.0));
+    // Beside the pointer (not under it), so the cursor and the target stay visible.
+    let r = Rect::from_min_size(pos + Vec2::new(14.0, 10.0), Vec2::splat(52.0));
+    painter.rect_filled(r.translate(Vec2::new(0.0, 4.0)).expand(2.0), theme::RADIUS + 6, egui::Color32::from_black_alpha(60));
     match &*payload {
         DragPayload::Key(idx) => {
             if let Some(cfg) = ed.key(*idx).cloned() {
@@ -634,6 +615,17 @@ pub fn drag_ghost(ctx: &egui::Context, ed: &mut Editor, layout: KeyLayout) {
                     .get(ctx, &cfg.visual(None), layout.key_size)
                     .0
                     .id();
+                painter.image(
+                    tex,
+                    r,
+                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::from_white_alpha(220),
+                );
+            }
+        }
+        DragPayload::Preset(f, i) => {
+            if let Some(k) = ed.library.folders.get(*f).and_then(|f| f.items.get(*i)).cloned() {
+                let tex = ed.images.get(ctx, &k.visual(None), layout.key_size).0.id();
                 painter.image(
                     tex,
                     r,

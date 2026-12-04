@@ -113,6 +113,35 @@ pub fn inspector(ui: &mut Ui, ed: &mut Editor) {
                     if tooltip(ui.add(ghost(icons::COPY_PLUS)), tr("key.duplicate")).clicked() {
                         req.duplicate = true;
                     }
+                    // Keep this key (with its whole sequence) in a "My actions" folder.
+                    let save = tooltip(ui.add(ghost(icons::BOOKMARK_PLUS)), tr("library.save"));
+                    egui::Popup::menu(&save).show(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let mut target = None;
+                        for (f, folder) in ed.library.folders.iter().enumerate() {
+                            if super::deck::menu_item(ui, icons::FOLDER, &folder.name, true) {
+                                target = Some(f);
+                            }
+                        }
+                        if !ed.library.folders.is_empty() {
+                            separator(ui);
+                        }
+                        if super::deck::menu_item(ui, icons::FOLDER_PLUS, tr("library.new_folder"), true) {
+                            let n = ed.library.folders.len();
+                            ed.library.folders.push(crate::profile::library::Folder {
+                                name: format!("{} {}", tr("library.folder"), n + 1),
+                                items: Vec::new(),
+                            });
+                            target = Some(n);
+                        }
+                        if let Some(f) = target
+                            && let Some(k) = ed.selected_key_clone()
+                        {
+                            ed.library.add(f, &k);
+                            ed.library.save();
+                            toast(ui.ctx(), ToastKind::Success, tr("library.saved"), ed.library.folders[f].name.clone());
+                        }
+                    });
                     if tooltip(ui.add(ghost(icons::PLAY)), tr("key.run")).clicked() {
                         req.run = true;
                     }
@@ -154,6 +183,13 @@ pub fn inspector(ui: &mut Ui, ed: &mut Editor) {
                             ui.vertical(|ui| both(ui));
                         }
                     });
+                    if let Some(k) = ed.selected_mut()
+                        && k.action == actions::MULTI
+                    {
+                        ui.add_space(16.0);
+                        section(ui, tr("inspector.sequence"));
+                        sequence(ui, &mut k.steps, &mut req);
+                    }
                 }
             }
 
@@ -319,15 +355,8 @@ fn fields(
                 ui.end_row();
             }
 
-            if k.action == actions::MULTI || toggle {
-                muted(
-                    ui,
-                    if toggle {
-                        tr("inspector.toggle_steps")
-                    } else {
-                        tr("inspector.steps")
-                    },
-                );
+            if toggle {
+                muted(ui, tr("inspector.toggle_steps"));
                 steps(ui, &mut k.steps, toggle, req);
                 ui.end_row();
             }
@@ -549,6 +578,100 @@ fn steps(ui: &mut Ui, steps: &mut Vec<Step>, toggle: bool, req: &mut Requests) {
     }
     if let Some(i) = swap {
         steps.swap(i - 1, i);
+    }
+}
+
+/// Sequence configurator for multi actions: one card per step, in order,
+/// with the pause after each step shown between the cards.
+fn sequence(ui: &mut Ui, steps: &mut Vec<Step>, req: &mut Requests) {
+    let t = theme::current(ui.ctx());
+    let choices: Vec<&'static actions::ActionDef> = actions::CATALOG.iter().filter(|a| a.is_step()).collect();
+    let mut names: Vec<&str> = vec![tr("inspector.step_none")];
+    names.extend(choices.iter().map(|a| a.name()));
+    let (mut remove, mut swap, mut copy) = (None, None, None);
+    let n = steps.len();
+    if n == 0 {
+        muted(ui, tr("inspector.sequence_empty"));
+        ui.add_space(8.0);
+    }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (i, s) in steps.iter_mut().enumerate() {
+        ui.push_id(("seq", i), |ui| {
+            egui::Frame::new()
+                .fill(t.muted)
+                .stroke(Stroke::new(1.0, t.border))
+                .corner_radius(theme::RADIUS)
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        // Fixed-width number, so every row lines up.
+                        let (nr, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
+                        ui.painter().circle_filled(nr.center(), 11.0, t.bg);
+                        ui.painter().text(nr.center(), egui::Align2::CENTER_CENTER, (i + 1).to_string(), fonts::font(12.0, fonts::Weight::SemiBold), t.fg);
+                        let def = actions::find(&s.action);
+                        icon(ui, def.map_or(icons::SQUARE_DASHED, |d| d.icon), 16.0, t.muted_fg);
+                        let mut sel = choices.iter().position(|a| a.id == s.action).map_or(0, |p| p + 1);
+                        if ui.add(Select::new(("seq-action", i), &mut sel, &names).width(190.0)).changed() {
+                            s.action = if sel == 0 { String::new() } else { choices[sel - 1].id.to_owned() };
+                            s.param.clear();
+                        }
+                        if let Some(p) = def.and_then(|d| d.param) {
+                            ui.add(Input::new(&mut s.param).placeholder(p.placeholder()).width(170.0).id_salt("seq-param"));
+                            if p.is_file()
+                                && ui.add(Button::icon_only(icons::FOLDER_OPEN).variant(ButtonVariant::Ghost).size(ButtonSize::Icon)).clicked()
+                            {
+                                req.browse = Some(Some(i));
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let ghost = |ic| Button::icon_only(ic).variant(ButtonVariant::Ghost).size(ButtonSize::Icon);
+                            if tooltip(ui.add(ghost(icons::X)), tr("inspector.step_remove")).clicked() {
+                                remove = Some(i);
+                            }
+                            if tooltip(ui.add(ghost(icons::COPY_PLUS)), tr("key.duplicate")).clicked() {
+                                copy = Some(i);
+                            }
+                            if i + 1 < n && ui.add(ghost(icons::CHEVRON_DOWN)).clicked() {
+                                swap = Some(i + 1);
+                            }
+                            if i > 0 && ui.add(ghost(icons::CHEVRON_UP)).clicked() {
+                                swap = Some(i);
+                            }
+                        });
+                    });
+                });
+            // Connector to the next step, carrying the pause.
+            if i + 1 < n {
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(2.0, 30.0), Sense::hover());
+                    ui.painter().rect_filled(r, 1.0, t.border);
+                    ui.add_space(14.0);
+                    icon(ui, icons::TIMER, 13.0, t.muted_fg);
+                    let mut ms = if s.delay_ms == 0 { String::new() } else { s.delay_ms.to_string() };
+                    if ui.add(Input::new(&mut ms).placeholder("0").width(64.0).id_salt("seq-delay")).changed() {
+                        s.delay_ms = ms.trim().parse().unwrap_or(0).min(60_000);
+                    }
+                    muted(ui, tr("inspector.delay_ms"));
+                });
+            }
+        });
+    }
+    ui.add_space(10.0);
+    if ui.add(Button::new(tr("inspector.add_step")).icon(icons::PLUS).variant(ButtonVariant::Outline).size(ButtonSize::Sm)).clicked() {
+        steps.push(Step::default());
+    }
+    if let Some(i) = remove {
+        steps.remove(i);
+    }
+    if let Some(i) = swap {
+        steps.swap(i - 1, i);
+    }
+    if let Some(i) = copy {
+        let s = steps[i].clone();
+        steps.insert(i + 1, s);
     }
 }
 
