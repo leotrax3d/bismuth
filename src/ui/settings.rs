@@ -45,7 +45,6 @@ fn select<T: Copy + PartialEq>(
 pub fn settings_dialog(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> Option<String> {
     let mut restore = None;
     Dialog::new("settings", tr("settings.title"))
-        .description(tr("settings.description"))
         .width(520.0)
         .show(ctx, open, |ui, _| {
             ui.add_space(8.0);

@@ -32,14 +32,15 @@ pub struct Button<'a> {
     enabled: bool,
     min_width: f32,
     active: bool,
+    left: bool,
 }
 
 impl<'a> Button<'a> {
     pub fn new(text: &'a str) -> Self {
-        Self { text: Some(text), icon: None, variant: ButtonVariant::Default, size: ButtonSize::Md, enabled: true, min_width: 0.0, active: false }
+        Self { text: Some(text), icon: None, variant: ButtonVariant::Default, size: ButtonSize::Md, enabled: true, min_width: 0.0, active: false, left: false }
     }
     pub fn icon_only(icon: &'static str) -> Self {
-        Self { text: None, icon: Some(icon), variant: ButtonVariant::Ghost, size: ButtonSize::Icon, enabled: true, min_width: 0.0, active: false }
+        Self { text: None, icon: Some(icon), variant: ButtonVariant::Ghost, size: ButtonSize::Icon, enabled: true, min_width: 0.0, active: false, left: false }
     }
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
@@ -59,6 +60,11 @@ impl<'a> Button<'a> {
     }
     pub fn min_width(mut self, w: f32) -> Self {
         self.min_width = w;
+        self
+    }
+    /// Align icon and text to the left edge (menu items).
+    pub fn left(mut self) -> Self {
+        self.left = true;
         self
     }
     /// Highlight as the active selection (bismuth shimmer outline).
@@ -123,7 +129,7 @@ impl Widget for Button<'_> {
         }
 
         let fg = fg.gamma_multiply(opacity);
-        let mut x = rect.center().x - content_w / 2.0;
+        let mut x = if self.left { rect.left() + 10.0 } else { rect.center().x - content_w / 2.0 };
         if let Some(icon) = self.icon {
             let r = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - icon_size / 2.0), Vec2::splat(icon_size));
             paint_icon(ui, r, icon, icon_size, fg);

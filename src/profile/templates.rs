@@ -12,10 +12,21 @@ pub enum Template {
     Call,
     Coding,
     Media,
+    Gaming,
+    Office,
+    Music,
 }
 
 impl Template {
-    pub const ALL: [Template; 4] = [Template::Streaming, Template::Call, Template::Coding, Template::Media];
+    pub const ALL: [Template; 7] = [
+        Template::Streaming,
+        Template::Call,
+        Template::Coding,
+        Template::Media,
+        Template::Gaming,
+        Template::Office,
+        Template::Music,
+    ];
 
     pub fn name(self) -> &'static str {
         tr(match self {
@@ -23,6 +34,9 @@ impl Template {
             Template::Call => "template.call",
             Template::Coding => "template.coding",
             Template::Media => "template.media",
+            Template::Gaming => "template.gaming",
+            Template::Office => "template.office",
+            Template::Music => "template.music",
         })
     }
 }
@@ -102,6 +116,63 @@ fn rows(t: Template) -> Vec<Vec<K>> {
                 ("audio.app_up", "Spotify", "Spotify", 0),
             ],
             vec![("live.net_down", "", "", 3), ("", "", "", 0), ("", "", "", 0), ("audio.app_mute", "Spotify", "", 0)],
+        ],
+        Template::Gaming => vec![
+            vec![
+                ("media.mic_mute", "", "", 0),
+                ("audio.app_mute", "Discord", "Discord", 0),
+                ("audio.app_down", "Discord", "Discord", 0),
+                ("audio.app_up", "Discord", "Discord", 0),
+                ("sys.hotkey", "Alt+F10", "tpl.clip", 0),
+            ],
+            vec![
+                ("media.play_pause", "", "", 0),
+                ("media.next", "", "", 0),
+                ("media.vol_down", "", "", 0),
+                ("media.vol_up", "", "", 0),
+                ("sys.screenshot", "", "", 0),
+            ],
+            vec![("live.cpu", "", "CPU", 2), ("", "", "", 0), ("live.ram", "", "RAM", 2), ("", "", "", 0), ("live.clock", "", "", 0)],
+        ],
+        Template::Office => vec![
+            vec![
+                ("sys.hotkey", "Ctrl+C", "tpl.copy", 0),
+                ("sys.hotkey", "Ctrl+V", "tpl.paste", 0),
+                ("sys.hotkey", "Ctrl+Z", "tpl.undo", 0),
+                ("sys.hotkey", "Ctrl+Y", "tpl.redo", 0),
+                ("sys.hotkey", "Ctrl+S", "tpl.save", 0),
+            ],
+            vec![
+                ("sys.hotkey", "Win+D", "tpl.desktop", 0),
+                ("sys.hotkey", "Win+E", "tpl.explorer", 0),
+                ("win.minimize", "", "", 0),
+                ("win.maximize", "", "", 0),
+                ("sys.screenshot", "", "", 0),
+            ],
+            vec![
+                ("live.countdown", "25:00", "tpl.focus", 0),
+                ("live.date", "", "", 0),
+                ("live.clock", "", "", 0),
+                ("media.mic_mute", "", "", 0),
+                ("sys.lock", "", "", 0),
+            ],
+        ],
+        Template::Music => vec![
+            vec![
+                ("sys.hotkey", "Space", "tpl.play", 0),
+                ("sys.hotkey", "R", "REC", 0),
+                ("sys.hotkey", "Home", "tpl.start", 0),
+                ("sys.hotkey", "L", "Loop", 0),
+                ("sys.hotkey", "C", "tpl.metronome", 0),
+            ],
+            vec![
+                ("sys.hotkey", "Ctrl+Z", "tpl.undo", 0),
+                ("sys.hotkey", "Ctrl+S", "tpl.save", 0),
+                ("media.vol_down", "", "", 0),
+                ("media.mute", "", "", 0),
+                ("media.vol_up", "", "", 0),
+            ],
+            vec![("live.cpu", "", "CPU", 3), ("", "", "", 0), ("", "", "", 0), ("live.stopwatch", "", "", 0), ("live.clock", "", "", 0)],
         ],
     }
 }

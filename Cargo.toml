@@ -1,6 +1,6 @@
 [package]
 name = "bismuth"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 description = "Free and open-source controller for Elgato Stream Deck devices (not affiliated with Elgato/Corsair)"

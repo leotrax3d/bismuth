@@ -87,7 +87,7 @@ fn toolbar(
         ui.spacing_mut().item_spacing.x = 8.0;
         // Device selector (one entry per connected device; MK.2 only for now).
         let fallback = match status {
-            DeviceStatus::Busy { model_name, .. } => format!("{model_name} · {}", tr("device.busy")),
+            DeviceStatus::Busy { model_name, .. } => format!("{model_name} Â· {}", tr("device.busy")),
             _ => tr("device.none").to_owned(),
         };
         let labels: Vec<&str> = if ed.devices.is_empty() {
@@ -120,6 +120,7 @@ fn toolbar(
             tr("profile.new"),
         );
         egui::Popup::menu(&plus).show(|ui| {
+            ui.set_width(200.0);
             ui.spacing_mut().item_spacing.y = 2.0;
             let mut made = None;
             if menu_item(ui, icons::PLUS, tr("profile.empty"), true) {
@@ -164,6 +165,7 @@ fn toolbar(
             tr("profile.more"),
         );
         egui::Popup::menu(&more).show(|ui| {
+            ui.set_width(200.0);
             ui.spacing_mut().item_spacing.y = 2.0;
             if menu_item(ui, icons::COPY_PLUS, tr("profile.duplicate"), true) {
                 ed.duplicate_profile();
@@ -414,7 +416,8 @@ pub fn menu_item(ui: &mut Ui, ic: &'static str, label: &str, enabled: bool) -> b
         .icon(ic)
         .variant(ButtonVariant::Ghost)
         .size(ButtonSize::Sm)
-        .min_width(180.0)
+        .min_width(ui.available_width().clamp(180.0, 220.0))
+        .left()
         .enabled(enabled);
     let clicked = ui.add(b).clicked();
     if clicked {
