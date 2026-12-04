@@ -671,6 +671,10 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("library.remove", "Remove", "Entfernen"),
     ("library.save", "Save to My actions", "In „Meine Aktionen“ speichern"),
     ("library.saved", "Saved", "Gespeichert"),
+    ("inspector.back", "Back to actions", "Zurück zu den Aktionen"),
+    ("hotkey.record", "Click and press keys", "Klicken und Tasten drücken"),
+    ("hotkey.recording", "Press the combination…", "Kombination drücken …"),
+    ("hotkey.hint", "Click, then press the key combination. Esc cancels.", "Klicken, dann die Tastenkombination drücken. Esc bricht ab."),
 ];
 
 #[cfg(test)]

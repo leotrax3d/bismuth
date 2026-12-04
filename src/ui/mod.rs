@@ -620,7 +620,7 @@ impl BismuthApp {
 
     /// Keyboard control of the deck view (only while no text field has focus).
     fn keyboard(&mut self, ctx: &egui::Context, layout: KeyLayout) {
-        if self.palette.open || ctx.memory(|m| m.focused().is_some()) {
+        if self.palette.open || ctx.memory(|m| m.focused().is_some()) || components::hotkey_field::recording(ctx) {
             return;
         }
         let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -954,13 +954,16 @@ impl eframe::App for BismuthApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
-        if DEV_TOOLS && ctx.input(|i| i.key_pressed(egui::Key::F12)) {
+        // A hotkey field that is recording owns the keyboard (flag from the last frame).
+        let recording = components::hotkey_field::recording(&ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("hotkey-recording"), false));
+        if DEV_TOOLS && !recording && ctx.input(|i| i.key_pressed(egui::Key::F12)) {
             self.show_gallery = !self.show_gallery;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+        if !recording && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.palette.toggle();
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+        if !recording && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = true;
         }
 
@@ -988,36 +991,34 @@ impl eframe::App for BismuthApp {
         } else {
             let line = egui::Stroke::new(1.0, t.border);
             // One hairline per panel, on its inner edge only (no boxes, no doubled corners).
+            // Right panel: the action list, or the key editor while an assigned key is selected.
+            let editing = self.editor.selected.and_then(|i| self.editor.key(i)).is_some();
+            let wide = theme::anim(&ctx, egui::Id::unique("side-editing"), editing);
             let side = egui::Panel::right("action-sidebar")
-                .exact_size(300.0)
-                .frame(egui::Frame::new().fill(t.card))
-                .show(ui, |ui| sidebar::sidebar(ui, &mut self.editor))
-                .response
-                .rect;
-            ui.painter().vline(side.left(), side.y_range(), line);
-            // Sized to its content, but never taller than half the window: the deck stays
-            // visible, and long content (many steps) scrolls instead of covering it.
-            let max_h = (ui.available_height() * 0.5).max(220.0);
-            // Height of the content last frame (a scroll area cannot grow a panel by itself).
-            let hid = egui::Id::unique("inspector-content-h");
-            let content_h: f32 = ctx.data(|d| d.get_temp(hid)).unwrap_or(120.0);
-            let insp = egui::Panel::bottom("inspector")
-                .resizable(false)
-                .exact_size(content_h.min(max_h))
+                .exact_size(300.0 + 60.0 * wide)
                 .frame(egui::Frame::new().fill(t.card))
                 .show(ui, |ui| {
-                    let out = egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| inspector::inspector(ui, &mut self.editor));
-                    let h = out.content_size.y;
-                    if (h - content_h).abs() > 0.5 {
-                        ctx.data_mut(|d| d.insert_temp(hid, h));
-                        ctx.request_repaint();
+                    // Cross-fade when switching between list and editor.
+                    let k = theme::transition(&ctx, egui::Id::unique("side-swap"), editing, 0.0, 0.15);
+                    ui.multiply_opacity(0.4 + 0.6 * k);
+                    if editing {
+                        // Fixed width: content never widens the panel (that would push it
+                        // off the window); it wraps or clips instead.
+                        let w = ui.available_width();
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .max_width(w)
+                            .show(ui, |ui| {
+                                ui.set_max_width(w);
+                                inspector::inspector(ui, &mut self.editor);
+                            });
+                    } else {
+                        sidebar::sidebar(ui, &mut self.editor);
                     }
                 })
                 .response
                 .rect;
-            ui.painter().hline(insp.x_range(), insp.top(), line);
+            ui.painter().vline(side.left(), side.y_range(), line);
             let before = self.editor.profile;
             egui::CentralPanel::no_frame()
                 .frame(egui::Frame::new().fill(t.bg))

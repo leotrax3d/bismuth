@@ -79,7 +79,7 @@ pub fn inspector(ui: &mut Ui, ed: &mut Editor) {
     let t = theme::current(ui.ctx());
     let ctx = ui.ctx().clone();
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(24, 16))
+        .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             // Content fades and slides in when the selection changes.
@@ -98,13 +98,14 @@ pub fn inspector(ui: &mut Ui, ed: &mut Editor) {
             let visual = ed.visual(idx);
             let (profile_id, page_id) = (ed.current().id.clone(), ed.current().pages[ed.page].id);
 
-            // Header: what the key does, where it is, and its commands.
+            // Header: back to the action list, then the key's commands.
+            let mut back = false;
             ui.horizontal(|ui| {
                 ui.set_height(32.0);
-                if let Some(d) = def {
-                    icon(ui, d.icon, 16.0, t.muted_fg);
+                let b = Button::icon_only(icons::ARROW_LEFT).variant(ButtonVariant::Ghost).size(ButtonSize::Icon);
+                if tooltip(ui.add(b), tr("inspector.back")).clicked() {
+                    back = true;
                 }
-                text(ui, def.map_or(cfg.action.as_str(), |d| d.name()), 15.0, fonts::Weight::SemiBold, t.fg);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ghost = |ic| Button::icon_only(ic).variant(ButtonVariant::Ghost).size(ButtonSize::Icon);
                     if tooltip(ui.add(ghost(icons::TRASH_2)), tr("key.clear")).clicked() {
@@ -147,49 +148,48 @@ pub fn inspector(ui: &mut Ui, ed: &mut Editor) {
                     }
                 });
             });
+            if back {
+                ed.selected = None;
+                return;
+            }
             ui.add_space(12.0);
 
-            {
-                {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 32.0;
-                        // Preview: exactly the image the device shows.
-                        let tex = ed.images.get(&ctx, &visual, super::editor::screen_px(&ctx, 88.0)).0.id();
-                        let (pr, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
-                        egui::Image::new((tex, pr.size())).corner_radius(12.0).paint_at(ui, pr);
-                        ui.painter().rect_stroke(pr, 12.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
-
-                        let Some(k) = ed.selected_mut() else { return };
-                        // Two columns side by side when there is room, stacked otherwise.
-                        let wide = ui.available_width() >= 560.0;
-                        let col = if wide { (ui.available_width() - 32.0) / 2.0 } else { ui.available_width() };
-                        let mut both = |ui: &mut Ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(col.min(440.0));
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                section(ui, tr("inspector.section.look"));
-                                fields(ui, k, def, &mut req, true);
-                            });
-                            ui.vertical(|ui| {
-                                ui.set_width(col.min(560.0));
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                section(ui, tr("inspector.section.action"));
-                                fields(ui, k, def, &mut req, false);
-                            });
-                        };
-                        if wide {
-                            ui.horizontal_top(|ui| both(ui));
-                        } else {
-                            ui.vertical(|ui| both(ui));
+            // Preview (exactly what the device shows) with the action's name beside it.
+            ui.horizontal(|ui| {
+                let tex = ed.images.get(&ctx, &visual, super::editor::screen_px(&ctx, 72.0)).0.id();
+                let (pr, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+                egui::Image::new((tex, pr.size())).corner_radius(12.0).paint_at(ui, pr);
+                ui.painter().rect_stroke(pr, 12.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.add_space(if cfg.title.trim().is_empty() { 24.0 } else { 14.0 });
+                    ui.horizontal(|ui| {
+                        if let Some(d) = def {
+                            icon(ui, d.icon, 15.0, t.muted_fg);
                         }
+                        text(ui, def.map_or(cfg.action.as_str(), |d| d.name()), 15.0, fonts::Weight::SemiBold, t.fg);
                     });
-                    if let Some(k) = ed.selected_mut()
-                        && k.action == actions::MULTI
-                    {
-                        ui.add_space(16.0);
-                        section(ui, tr("inspector.sequence"));
-                        sequence(ui, &mut k.steps, &mut req);
+                    if !cfg.title.trim().is_empty() {
+                        muted(ui, cfg.title.trim());
                     }
+                });
+            });
+            ui.add_space(16.0);
+
+            // Tabs: how the key looks / what it does.
+            let tab_id = egui::Id::unique("inspector-tab");
+            let mut tab: usize = ctx.data(|d| d.get_temp(tab_id)).unwrap_or(1);
+            let labels = [tr("inspector.section.look"), tr("inspector.section.action")];
+            ui.add(Tabs::new("inspector-tabs", &mut tab, &labels).fill());
+            ctx.data_mut(|d| d.insert_temp(tab_id, tab));
+            ui.add_space(16.0);
+            if let Some(k) = ed.selected_mut() {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                fields(ui, k, def, &mut req, tab == 0);
+                if tab == 1 && k.action == actions::MULTI {
+                    ui.add_space(16.0);
+                    section(ui, tr("inspector.sequence"));
+                    sequence(ui, &mut k.steps, &mut req);
                 }
             }
 
@@ -254,12 +254,10 @@ fn fields(
     look: bool,
 ) {
     let toggle = k.action == actions::TOGGLE;
-    let w = (ui.available_width() - 104.0).clamp(160.0, 320.0);
-    egui::Grid::new(("inspector-fields", look))
-        .num_columns(2)
-        .spacing([16.0, 10.0])
-        .min_col_width(88.0)
-        .show(ui, |ui| {
+    // Stacked form: label above its control, full width (fits the side panel).
+    let w = ui.available_width();
+    ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             if look {
             muted(
                 ui,
@@ -295,37 +293,30 @@ fn fields(
             }
             if let Some(p) = def.and_then(|d| d.param) {
                 muted(ui, p.label());
+                // Field and its icon buttons share one row of exactly the form width.
+                let app_icon = k.action == actions::OPEN_APP && cfg!(windows);
+                let buttons = usize::from(p.is_file()) + usize::from(app_icon);
                 ui.horizontal(|ui| {
-                    ui.add(
-                        Input::new(&mut k.param)
-                            .placeholder(p.placeholder())
-                            .width(w)
-                            .id_salt("insp-param"),
-                    );
-                    if p.is_file()
-                        && ui
-                            .add(
-                                Button::new(tr("button.browse"))
-                                    .variant(ButtonVariant::Outline)
-                                    .size(ButtonSize::Sm),
-                            )
-                            .clicked()
-                    {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if p == Param::Hotkey {
+                        ui.add(HotkeyField::new(&mut k.param, "insp-hotkey").width(w - buttons as f32 * 42.0));
+                    } else {
+                        ui.add(
+                            Input::new(&mut k.param)
+                                .placeholder(p.placeholder())
+                                .width(w - buttons as f32 * 42.0)
+                                .id_salt("insp-param"),
+                        );
+                    }
+                    let outline = |ic| Button::icon_only(ic).variant(ButtonVariant::Outline).size(ButtonSize::Icon);
+                    if p.is_file() && tooltip(ui.add(outline(icons::FOLDER_OPEN)), tr("button.browse")).clicked() {
                         req.browse = Some(None);
                     }
-                    if k.action == actions::OPEN_APP && cfg!(windows) {
-                        let b = Button::new(tr("inspector.app_icon"))
-                            .icon(icons::IMAGE)
-                            .variant(ButtonVariant::Outline)
-                            .size(ButtonSize::Sm);
-                        if tooltip(
-                            ui.add(b.enabled(!k.param.trim().is_empty())),
-                            tr("inspector.app_icon.hint"),
-                        )
-                        .clicked()
-                        {
-                            req.app_icon = true;
-                        }
+                    if app_icon
+                        && tooltip(ui.add(outline(icons::IMAGE).enabled(!k.param.trim().is_empty())), tr("inspector.app_icon.hint"))
+                            .clicked()
+                    {
+                        req.app_icon = true;
                     }
                 });
                 ui.end_row();
@@ -439,13 +430,17 @@ fn hold_row(ui: &mut Ui, k: &mut KeyConfig) {
     names.extend(choices.iter().map(|a| a.name()));
     let step = k.hold.get_or_insert_with(Step::default);
     let mut sel = choices.iter().position(|a| a.id == step.action).map_or(0, |p| p + 1);
-    ui.horizontal(|ui| {
-        if ui.add(Select::new("hold-action", &mut sel, &names).width((ui.available_width() - 8.0).clamp(120.0, 200.0))).changed() {
+    ui.vertical(|ui| {
+        if ui.add(Select::new("hold-action", &mut sel, &names).width(ui.available_width())).changed() {
             step.action = if sel == 0 { String::new() } else { choices[sel - 1].id.to_owned() };
             step.param.clear();
         }
         if let Some(p) = actions::find(&step.action).and_then(|d| d.param) {
-            ui.add(Input::new(&mut step.param).placeholder(p.placeholder()).width(180.0).id_salt("hold-param"));
+            if p == Param::Hotkey {
+                ui.add(HotkeyField::new(&mut step.param, "hold-hotkey").width(ui.available_width()));
+            } else {
+                ui.add(Input::new(&mut step.param).placeholder(p.placeholder()).width(ui.available_width()).id_salt("hold-param"));
+            }
         }
     });
     if step.action.is_empty() {
@@ -611,18 +606,12 @@ fn sequence(ui: &mut Ui, steps: &mut Vec<Step>, req: &mut Requests) {
                         ui.painter().text(nr.center(), egui::Align2::CENTER_CENTER, (i + 1).to_string(), fonts::font(12.0, fonts::Weight::SemiBold), t.fg);
                         let def = actions::find(&s.action);
                         icon(ui, def.map_or(icons::SQUARE_DASHED, |d| d.icon), 16.0, t.muted_fg);
+                        // Row 1: number, icon, buttons; the action choice fills the rest.
                         let mut sel = choices.iter().position(|a| a.id == s.action).map_or(0, |p| p + 1);
-                        if ui.add(Select::new(("seq-action", i), &mut sel, &names).width(190.0)).changed() {
+                        let room = (ui.available_width() - 4.0 * 30.0 - 8.0).max(120.0);
+                        if ui.add(Select::new(("seq-action", i), &mut sel, &names).width(room)).changed() {
                             s.action = if sel == 0 { String::new() } else { choices[sel - 1].id.to_owned() };
                             s.param.clear();
-                        }
-                        if let Some(p) = def.and_then(|d| d.param) {
-                            ui.add(Input::new(&mut s.param).placeholder(p.placeholder()).width(170.0).id_salt("seq-param"));
-                            if p.is_file()
-                                && ui.add(Button::icon_only(icons::FOLDER_OPEN).variant(ButtonVariant::Ghost).size(ButtonSize::Icon)).clicked()
-                            {
-                                req.browse = Some(Some(i));
-                            }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
@@ -641,6 +630,25 @@ fn sequence(ui: &mut Ui, steps: &mut Vec<Step>, req: &mut Requests) {
                             }
                         });
                     });
+                    if let Some(p) = actions::find(&s.action).and_then(|d| d.param) {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.add_space(30.0);
+                            let file = p.is_file();
+                            let w = ui.available_width() - if file { 42.0 } else { 0.0 };
+                            if p == Param::Hotkey {
+                                ui.add(HotkeyField::new(&mut s.param, "seq-hotkey").width(w));
+                            } else {
+                                ui.add(Input::new(&mut s.param).placeholder(p.placeholder()).width(w).id_salt("seq-param"));
+                            }
+                            if file
+                                && ui.add(Button::icon_only(icons::FOLDER_OPEN).variant(ButtonVariant::Outline).size(ButtonSize::Icon)).clicked()
+                            {
+                                req.browse = Some(Some(i));
+                            }
+                        });
+                    }
                 });
             // Connector to the next step, carrying the pause.
             if i + 1 < n {

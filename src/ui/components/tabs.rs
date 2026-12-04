@@ -6,11 +6,18 @@ pub struct Tabs<'a> {
     id: Id,
     selected: &'a mut usize,
     labels: &'a [&'a str],
+    fill: bool,
 }
 
 impl<'a> Tabs<'a> {
     pub fn new(id_salt: impl std::hash::Hash + std::fmt::Debug, selected: &'a mut usize, labels: &'a [&'a str]) -> Self {
-        Self { id: Id::unique(id_salt), selected, labels }
+        Self { id: Id::unique(id_salt), selected, labels, fill: false }
+    }
+
+    /// Stretch over the available width, all tabs equally wide.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
     }
 }
 
@@ -18,11 +25,15 @@ impl Widget for Tabs<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let t = theme::current(ui.ctx());
         let font = fonts::font(14.0, fonts::Weight::Medium);
-        let widths: Vec<f32> = self
+        let mut widths: Vec<f32> = self
             .labels
             .iter()
             .map(|l| ui.painter().layout_no_wrap((*l).to_owned(), font.clone(), t.fg).size().x + 24.0)
             .collect();
+        if self.fill && !widths.is_empty() {
+            let each = (ui.available_width() - 8.0) / widths.len() as f32;
+            widths.iter_mut().for_each(|w| *w = each);
+        }
         let total: f32 = widths.iter().sum::<f32>() + 8.0;
         let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(total, 40.0), Sense::hover());
         ui.painter().rect_filled(rect, RADIUS, t.muted);

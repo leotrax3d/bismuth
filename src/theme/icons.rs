@@ -13,6 +13,7 @@ pub const MAXIMIZE: &str = "\u{e112}";
 pub const MINIMIZE: &str = "\u{e11a}";
 pub const FOLDER_PLUS: &str = "\u{e0d9}";
 pub const BOOKMARK_PLUS: &str = "\u{e23d}";
+pub const CIRCLE_DOT: &str = "\u{e345}";
 pub const CALENDAR: &str = "\u{e063}";
 pub const TIMER: &str = "\u{e1e0}";
 pub const HASH: &str = "\u{e0ef}";
